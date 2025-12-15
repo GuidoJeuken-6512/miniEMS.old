@@ -17,6 +17,13 @@ This repository contains the following add-ons
 
 _Example add-on to use as a blueprint for new add-ons._
 
+### [miniEMS add-on](./miniEMS)
+
+![Supports aarch64 Architecture][aarch64-shield]
+![Supports amd64 Architecture][amd64-shield]
+
+_miniEMS add-on for Home Assistant._
+
 <!--
 
 Notes to developers after forking or using the github template feature:
