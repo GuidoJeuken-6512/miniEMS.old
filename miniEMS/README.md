@@ -40,6 +40,7 @@ The add-on can be configured through the Home Assistant add-on configuration pan
 - **`pv_power_string3`**: Entity ID of the sensor for PV String 3 (power sensor, optional)
 - **`battery_power_sensor`**: Entity ID of the sensor that indicates battery charge/discharge (power sensor)
 - **`battery_soc_sensor`**: Entity ID of the sensor that indicates battery State of Charge (SOC)
+- **`electricity_price_sensor`**: Entity ID of the sensor that indicates the current electricity price (e.g., in Cent/kWh or €/kWh)
 
 **Note**: The addon automatically calculates a virtual "PV Power Total" sensor that sums all configured PV strings. If a string is not configured or unavailable, it is ignored (0 is added), making the system fault-tolerant.
 

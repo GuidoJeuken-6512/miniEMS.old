@@ -1,5 +1,12 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 1.5.0
+
+- Added electricity price sensor configuration option
+- Display electricity price sensor value on main dashboard
+- Added new API endpoint `/api/sensors/all` to get all sensors (for price sensor selection)
+- Updated configuration page to include electricity price sensor dropdown
+
 ## 1.4.0
 
 - Replaced single PV Power sensor with three configurable PV Power Strings (String 1, 2, 3)
