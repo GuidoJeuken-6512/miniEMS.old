@@ -65,7 +65,7 @@
     {
       "label": "Rebuild and Start Addon",
       "type": "shell",
-      "command": "ha addons rebuild --force \"local_${input:addonName}\"; ha addons start \"local_${input:addonName}\"; docker logs --follow \"addon_local_${input:addonName}\"",
+      "command": "ha addons reload; sleep 2; ha addons install \"local_${input:addonName}\" 2>&1 || true; ha addons rebuild --force \"local_${input:addonName}\"; ha addons start \"local_${input:addonName}\"; docker logs --follow \"addon_local_${input:addonName}\"",
       "group": {
         "kind": "test",
         "isDefault": false
@@ -83,8 +83,7 @@
       "type": "pickString",
       "description": "Name of addon (to add your addon to this list, please edit .vscode/tasks.json)",
       "options": [
-        "example",
-        "miniEMS",
+        "miniems"
       ]
     }
   ]

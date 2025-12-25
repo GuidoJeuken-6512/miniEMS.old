@@ -11,12 +11,13 @@ RUN \
 # Install Python and pip
 RUN \
     apk add --no-cache \
-        python3 \
-        py3-pip \
+    python3 \
+    py3-pip \
     && \
     pip3 install --no-cache-dir \
-        fastapi==0.104.1 \
-        uvicorn[standard]==0.24.0
+    fastapi==0.104.1 \
+    uvicorn==0.24.0 \
+    requests==2.31.0
 
 # Copy root filesystem
 COPY rootfs /

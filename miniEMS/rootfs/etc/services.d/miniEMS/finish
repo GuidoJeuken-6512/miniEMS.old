@@ -14,3 +14,7 @@ fi
 
 bashio::log.info "Service restart after closing"
 
+
+
+
+

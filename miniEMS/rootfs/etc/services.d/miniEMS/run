@@ -14,13 +14,14 @@ message=$(bashio::config 'message')
 ## Print the message the user supplied, defaults to "Hello World..."
 bashio::log.info "${message:="Hello World..."}"
 
-## Get the port from Home Assistant
-port=$(bashio::addon.port 8080)
+## Get the ingress port from Home Assistant
+port=$(bashio::addon.ingress_port)
 
 ## Log startup information
-bashio::log.info "Starting miniEMS FastAPI application on port ${port}"
+bashio::log.info "Starting miniEMS FastAPI application on ingress port ${port}"
 
 ## Start FastAPI application with Uvicorn
+## For Ingress, we listen on all interfaces to allow Home Assistant to connect
 cd /usr/bin
-exec uvicorn miniems_app:app --host 0.0.0.0 --port "${port:-8080}"
+exec uvicorn miniems_app:app --host 0.0.0.0 --port "${port:-8099}" --proxy-headers
 
