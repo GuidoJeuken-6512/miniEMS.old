@@ -27,3 +27,7 @@ RUN \
 # Copy root filesystem (this should be last to maximize cache hits)
 COPY rootfs /
 
+# Ensure run scripts are executable
+RUN chmod +x /etc/services.d/*/run 2>/dev/null || true
+RUN chmod +x /usr/bin/*.py 2>/dev/null || true
+
