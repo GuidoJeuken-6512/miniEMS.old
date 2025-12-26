@@ -29,7 +29,7 @@ from const import (
     SECONDS_PER_DAY, HOUSEKEEPING_INTERVAL_SECONDS, HOUSEKEEPING_ERROR_RETRY_SECONDS,
     DEFAULT_CHART_HEIGHT, MIN_UPDATE_INTERVAL, MAX_DATA_RETENTION_DAYS,
     MIN_HOUR, MAX_HOUR, MIN_MINUTE, MAX_MINUTE,
-    DEFAULT_BATTERY_STRATEGY_TYPE, DEFAULT_PRICE_THRESHOLD
+    DEFAULT_BATTERY_STRATEGY_TYPE, DEFAULT_PRICE_THRESHOLD, DEFAULT_DATA_RETENTION_DAYS
 )
 
 # Background task for data collection
@@ -324,30 +324,64 @@ async def save_config_endpoint(request: Request):
     try:
         data = await request.json()
 
+        # Safely convert numeric values with error handling
+        try:
+            price_threshold = float(data.get("price_threshold", DEFAULT_PRICE_THRESHOLD))
+        except (ValueError, TypeError):
+            price_threshold = DEFAULT_PRICE_THRESHOLD
+
+        try:
+            update_interval = int(data.get("update_interval", DEFAULT_UPDATE_INTERVAL))
+        except (ValueError, TypeError):
+            update_interval = DEFAULT_UPDATE_INTERVAL
+
+        try:
+            data_retention_days = int(data.get("data_retention_days", DEFAULT_DATA_RETENTION_DAYS))
+        except (ValueError, TypeError):
+            data_retention_days = DEFAULT_DATA_RETENTION_DAYS
+
+        # Safely convert boolean values
+        def safe_bool(value, default=False):
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                return value.lower() in ("true", "1", "yes", "on")
+            return bool(value) if value is not None else default
+
         # Create SensorConfig from request data
-        config = SensorConfig(
-            ha_api_token=data.get("ha_api_token", ""),
-            grid_import_energy_sensor=data.get("grid_import_energy_sensor", ""),
-            grid_import_energy_sensor_daily=data.get("grid_import_energy_sensor_daily", False),
-            grid_export_energy_sensor=data.get("grid_export_energy_sensor", ""),
-            grid_export_energy_sensor_daily=data.get("grid_export_energy_sensor_daily", False),
-            pv_energy_sensor=data.get("pv_energy_sensor", ""),
-            pv_energy_sensor_daily=data.get("pv_energy_sensor_daily", False),
-            battery_charge_energy_sensor=data.get("battery_charge_energy_sensor", ""),
-            battery_charge_energy_sensor_daily=data.get("battery_charge_energy_sensor_daily", False),
-            battery_discharge_energy_sensor=data.get("battery_discharge_energy_sensor", ""),
-            battery_discharge_energy_sensor_daily=data.get("battery_discharge_energy_sensor_daily", False),
-            house_energy_sensor=data.get("house_energy_sensor", ""),
-            house_energy_sensor_daily=data.get("house_energy_sensor_daily", False),
-            battery_soc_sensor=data.get("battery_soc_sensor", ""),
-            electricity_price_sensor=data.get("electricity_price_sensor", ""),
-            battery_strategy_type=data.get("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE),
-            price_threshold=float(data.get("price_threshold", DEFAULT_PRICE_THRESHOLD)),
-            charge_schedule=data.get("charge_schedule", ""),
-            schedule_config=data.get("schedule_config", ""),
-            update_interval=int(data.get("update_interval", DEFAULT_UPDATE_INTERVAL)),
-            data_retention_days=int(data.get("data_retention_days", DEFAULT_DATA_RETENTION_DAYS))
-        )
+        try:
+            config = SensorConfig(
+                ha_api_token=data.get("ha_api_token", "") or "",
+                grid_import_energy_sensor=data.get("grid_import_energy_sensor", "") or "",
+                grid_import_energy_sensor_daily=safe_bool(data.get("grid_import_energy_sensor_daily"), False),
+                grid_export_energy_sensor=data.get("grid_export_energy_sensor", "") or "",
+                grid_export_energy_sensor_daily=safe_bool(data.get("grid_export_energy_sensor_daily"), False),
+                pv_energy_sensor=data.get("pv_energy_sensor", "") or "",
+                pv_energy_sensor_daily=safe_bool(data.get("pv_energy_sensor_daily"), False),
+                battery_charge_energy_sensor=data.get("battery_charge_energy_sensor", "") or "",
+                battery_charge_energy_sensor_daily=safe_bool(data.get("battery_charge_energy_sensor_daily"), False),
+                battery_discharge_energy_sensor=data.get("battery_discharge_energy_sensor", "") or "",
+                battery_discharge_energy_sensor_daily=safe_bool(data.get("battery_discharge_energy_sensor_daily"), False),
+                house_energy_sensor=data.get("house_energy_sensor", "") or "",
+                house_energy_sensor_daily=safe_bool(data.get("house_energy_sensor_daily"), False),
+                battery_soc_sensor=data.get("battery_soc_sensor", "") or "",
+                electricity_price_sensor=data.get("electricity_price_sensor", "") or "",
+                battery_strategy_type=data.get("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE) or DEFAULT_BATTERY_STRATEGY_TYPE,
+                price_threshold=price_threshold,
+                charge_schedule=data.get("charge_schedule", "") or "",
+                schedule_config=data.get("schedule_config", "") or "",
+                update_interval=update_interval,
+                data_retention_days=data_retention_days
+            )
+        except Exception as e:
+            import traceback
+            error_details = traceback.format_exc()
+            print(f"Error creating SensorConfig: {e}")
+            print(f"Traceback: {error_details}")
+            return JSONResponse(
+                status_code=400,
+                content={"status": "error", "message": f"Fehler beim Erstellen der Konfiguration: {str(e)}"}
+            )
 
         # Validate schedule if schedule_config is provided
         if config.schedule_config and config.battery_strategy_type == "schedule":
@@ -362,6 +396,11 @@ async def save_config_endpoint(request: Request):
                         status_code=400,
                         content={"status": "error", "message": error_message}
                     )
+            except json.JSONDecodeError as e:
+                return JSONResponse(
+                    status_code=400,
+                    content={"status": "error", "message": f"Ungültiges JSON im Zeitplan: {str(e)}"}
+                )
             except Exception as e:
                 return JSONResponse(
                     status_code=400,
@@ -375,7 +414,16 @@ async def save_config_endpoint(request: Request):
             status_code=500,
             content={"status": "error", "message": "Failed to save configuration"}
         )
+    except json.JSONDecodeError as e:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": f"Ungültiges JSON: {str(e)}"}
+        )
     except Exception as e:
+        import traceback
+        error_details = traceback.format_exc()
+        print(f"Error in save_config_endpoint: {e}")
+        print(f"Traceback: {error_details}")
         return JSONResponse(
             status_code=400,
             content={"status": "error", "message": f"Invalid request: {str(e)}"}
@@ -547,22 +595,37 @@ async def root():
             }
             .header {
                 background: white;
-                padding: 30px;
+                padding: 15px 30px;
                 border-radius: 12px;
                 box-shadow: 0 4px 6px rgba(0,0,0,0.1);
                 margin-bottom: 20px;
                 text-align: center;
             }
+            .header-top {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 10px;
+                margin-bottom: 5px;
+            }
             .logo {
-                font-size: 48px;
-                margin-bottom: 10px;
+                display: inline-block;
+                width: 40px;
+                height: 40px;
+                flex-shrink: 0;
+            }
+            .logo img {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
             }
             h1 {
                 color: #03a9f4;
-                margin-bottom: 10px;
+                margin: 0;
+                display: inline-block;
             }
             .nav {
-                margin-top: 20px;
+                margin-top: 15px;
             }
             .nav a {
                 color: #03a9f4;
@@ -574,6 +637,9 @@ async def root():
             }
             .nav a:hover {
                 background: #f0f0f0;
+            }
+            .nav a.active {
+                border-bottom: 2px solid #333;
             }
             .sensors-grid {
                 display: grid;
@@ -630,11 +696,12 @@ async def root():
     <body>
         <div class="container">
             <div class="header">
-                <div class="logo">⚡</div>
-                <h1>miniEMS</h1>
-                <p style="color: #666;">Energy Management System</p>
+                <div class="header-top">
+                    <div class="logo"><img src="./icon.png" alt="miniEMS Logo"></div>
+                    <h1>miniEMS - Hauptseite</h1>
+                </div>
                 <div class="nav">
-                    <a href="./">Hauptseite</a>
+                    <a href="./" class="active">Hauptseite</a>
                     <a href="./config">Konfiguration</a>
                     <a href="./energy-costs">Energiekosten</a>
                     <a href="./logs">Logs</a>
@@ -920,22 +987,37 @@ async def config_page():
             }
             .header {
                 background: white;
-                padding: 30px;
+                padding: 15px 30px;
                 border-radius: 12px;
                 box-shadow: 0 4px 6px rgba(0,0,0,0.1);
                 margin-bottom: 20px;
                 text-align: center;
             }
+            .header-top {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 10px;
+                margin-bottom: 5px;
+            }
             .logo {
-                font-size: 48px;
-                margin-bottom: 10px;
+                display: inline-block;
+                width: 40px;
+                height: 40px;
+                flex-shrink: 0;
+            }
+            .logo img {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
             }
             h1 {
                 color: #03a9f4;
-                margin-bottom: 10px;
+                margin: 0;
+                display: inline-block;
             }
             .nav {
-                margin-top: 20px;
+                margin-top: 15px;
             }
             .nav a {
                 color: #03a9f4;
@@ -947,6 +1029,9 @@ async def config_page():
             }
             .nav a:hover {
                 background: #f0f0f0;
+            }
+            .nav a.active {
+                border-bottom: 2px solid #333;
             }
             .config-form {
                 background: white;
@@ -1017,11 +1102,13 @@ async def config_page():
     <body>
         <div class="container">
             <div class="header">
-                <div class="logo">⚡</div>
-                <h1>miniEMS - Konfiguration</h1>
+                <div class="header-top">
+                    <div class="logo"><img src="./icon.png" alt="miniEMS Logo"></div>
+                    <h1>miniEMS - Konfiguration</h1>
+                </div>
                 <div class="nav">
                     <a href="./">Hauptseite</a>
-                    <a href="./config">Konfiguration</a>
+                    <a href="./config" class="active">Konfiguration</a>
                     <a href="./energy-costs">Energiekosten</a>
                     <a href="./logs">Logs</a>
                 </div>
@@ -1959,40 +2046,64 @@ async def energy_costs_page():
                         return;
                     }
 
-                    // Create line chart with both cost lines - showing comparison
-                    // costWith and costWithout are already declared above
-                    console.log('[loadCosts] Creating chart with values:', { costWith, costWithout });
+                    // Create line chart showing costs over time
+                    const dataPoints = data.data_points || [];
+                    console.log('[loadCosts] Creating chart with', dataPoints.length, 'data points');
+
+                    // Prepare data for time series chart
+                    const labels = [];
+                    const costWithData = [];
+                    const costWithoutData = [];
+
+                    dataPoints.forEach(point => {
+                        if (point.timestamp) {
+                            // Format timestamp for display
+                            const date = new Date(point.timestamp);
+                            const timeStr = date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+                            labels.push(timeStr);
+                            costWithData.push(point.cost_with || 0);
+                            costWithoutData.push(point.cost_without || 0);
+                        }
+                    });
+
+                    // If no data points, show empty chart with message
+                    if (labels.length === 0) {
+                        console.warn('[loadCosts] No data points available for chart');
+                        labels.push('Keine Daten');
+                        costWithData.push(0);
+                        costWithoutData.push(0);
+                    }
 
                     costChart = new Chart(ctx, {
                         type: 'line',
                         data: {
-                            labels: ['Mit Batterie', 'Ohne Batterie'],
+                            labels: labels,
                             datasets: [
                                 {
                                     label: 'Kosten mit Batterie',
-                                    data: [costWith, null],
+                                    data: costWithData,
                                     borderColor: '#4CAF50',
                                     backgroundColor: 'rgba(76, 175, 80, 0.1)',
-                                    fill: false,
-                                    tension: 0.1,
-                                    pointRadius: 8,
-                                    pointHoverRadius: 10,
+                                    fill: true,
+                                    tension: 0.4,
+                                    pointRadius: 2,
+                                    pointHoverRadius: 5,
                                     pointBackgroundColor: '#4CAF50',
                                     pointBorderColor: '#fff',
-                                    pointBorderWidth: 2
+                                    pointBorderWidth: 1
                                 },
                                 {
                                     label: 'Kosten ohne Batterie',
-                                    data: [null, costWithout],
+                                    data: costWithoutData,
                                     borderColor: '#f44336',
                                     backgroundColor: 'rgba(244, 67, 54, 0.1)',
-                                    fill: false,
-                                    tension: 0.1,
-                                    pointRadius: 8,
-                                    pointHoverRadius: 10,
+                                    fill: true,
+                                    tension: 0.4,
+                                    pointRadius: 2,
+                                    pointHoverRadius: 5,
                                     pointBackgroundColor: '#f44336',
                                     pointBorderColor: '#fff',
-                                    pointBorderWidth: 2
+                                    pointBorderWidth: 1
                                 }
                             ]
                         },
@@ -2008,24 +2119,6 @@ async def energy_costs_page():
                                         padding: 15,
                                         font: {
                                             size: 12
-                                        },
-                                        generateLabels: function(chart) {
-                                            return [
-                                                {
-                                                    text: 'Kosten mit Batterie',
-                                                    fillStyle: '#4CAF50',
-                                                    strokeStyle: '#4CAF50',
-                                                    lineWidth: 2,
-                                                    pointStyle: 'circle'
-                                                },
-                                                {
-                                                    text: 'Kosten ohne Batterie',
-                                                    fillStyle: '#f44336',
-                                                    strokeStyle: '#f44336',
-                                                    lineWidth: 2,
-                                                    pointStyle: 'circle'
-                                                }
-                                            ];
                                         }
                                     }
                                 },
@@ -2034,8 +2127,13 @@ async def energy_costs_page():
                                     intersect: false,
                                     callbacks: {
                                         label: function(context) {
-                                            if (context.parsed.y !== null) {
-                                                return context.dataset.label + ': ' + context.parsed.y.toFixed(2) + ' €';
+                                            return context.dataset.label + ': ' + context.parsed.y.toFixed(2) + ' €';
+                                        },
+                                        title: function(context) {
+                                            if (context.length > 0 && dataPoints[context[0].dataIndex]) {
+                                                const point = dataPoints[context[0].dataIndex];
+                                                const date = new Date(point.timestamp);
+                                                return date.toLocaleString('de-DE');
                                             }
                                             return '';
                                         }
@@ -2046,10 +2144,21 @@ async def energy_costs_page():
                                 x: {
                                     display: true,
                                     title: {
-                                        display: false
+                                        display: true,
+                                        text: 'Zeit',
+                                        font: {
+                                            size: 12
+                                        }
                                     },
                                     grid: {
-                                        display: false
+                                        display: true,
+                                        color: 'rgba(0, 0, 0, 0.05)'
+                                    },
+                                    ticks: {
+                                        maxTicksLimit: 10,
+                                        font: {
+                                            size: 10
+                                        }
                                     }
                                 },
                                 y: {
@@ -2065,6 +2174,10 @@ async def energy_costs_page():
                                         callback: function(value) {
                                             return value.toFixed(2) + ' €';
                                         }
+                                    },
+                                    grid: {
+                                        display: true,
+                                        color: 'rgba(0, 0, 0, 0.05)'
                                     }
                                 }
                             },

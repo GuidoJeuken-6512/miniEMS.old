@@ -57,7 +57,9 @@ def get_ha_headers() -> dict:
 def get_sensor_value(entity_id: str) -> dict:
     """Get current value of a sensor"""
     try:
+        # Try Supervisor API first (most reliable in add-on context)
         api_urls = [
+            f"http://supervisor/core/api/states/{entity_id}",
             f"http://homeassistant:8123/api/states/{entity_id}",
             f"http://172.30.32.2:8123/api/states/{entity_id}"
         ]
@@ -185,10 +187,12 @@ def update_ha_sensor(entity_id: str, value: float, friendly_name: str, scenario:
     try:
         headers = get_ha_headers()
         if not headers:
-            print(f"Warning: No token found for updating sensor {entity_id}")
+            # Don't log warning for every sensor update attempt - too noisy
             return False
 
+        # Try Supervisor API first (most reliable in add-on context)
         api_urls = [
+            f"http://supervisor/core/api/states/{entity_id}",
             f"http://homeassistant:8123/api/states/{entity_id}",
             f"http://172.30.32.2:8123/api/states/{entity_id}"
         ]
@@ -211,13 +215,15 @@ def update_ha_sensor(entity_id: str, value: float, friendly_name: str, scenario:
                 response = requests.post(api_url, headers=headers, json=state_data, timeout=10)
                 if response.status_code in [200, 201]:
                     return True
-            except Exception as e:
-                print(f"Error updating sensor {entity_id} via {api_url}: {e}")
+                # Don't log 401/403 errors - they're expected if token is missing/invalid
+                # and we don't want to spam the logs
+            except Exception:
+                # Silently continue to next URL
                 continue
 
         return False
-    except Exception as e:
-        print(f"Error updating HA sensor {entity_id}: {e}")
+    except Exception:
+        # Don't log every error to reduce noise
         return False
 
 

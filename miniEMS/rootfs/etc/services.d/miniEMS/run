@@ -7,6 +7,10 @@
 # Declare variables
 declare port
 
+## Ensure /data directory exists with correct permissions
+mkdir -p /data
+chmod 755 /data
+
 ## Get the ingress port from Home Assistant
 port=$(bashio::addon.ingress_port)
 
@@ -16,6 +20,6 @@ bashio::log.info "Starting miniEMS FastAPI application on ingress port ${port}"
 ## Start FastAPI application with Uvicorn
 ## For Ingress, we listen on all interfaces to allow Home Assistant to connect
 ## Logs are written to /data/miniems.log for the web interface
-cd /usr/bin
+cd /usr/bin || exit 1
 exec uvicorn miniems_app:app --host 0.0.0.0 --port "${port:-8099}" --proxy-headers 2>&1 | tee -a /data/miniems.log
 

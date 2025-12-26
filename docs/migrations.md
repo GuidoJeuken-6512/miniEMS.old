@@ -172,3 +172,4 @@ DELETE FROM schema_migrations WHERE version = 'X.Y.Z';
 **Warnung**: Dies sollte nur in Entwicklungsumgebungen verwendet werden!
 
 
+
