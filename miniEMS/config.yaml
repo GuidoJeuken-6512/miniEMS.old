@@ -13,7 +13,6 @@ homeassistant_api: true
 map:
   - share:rw
 options:
-  message: "Hello world..."
   grid_import_energy_sensor: ""
   grid_import_energy_sensor_daily: false
   grid_export_energy_sensor: ""
@@ -36,7 +35,6 @@ options:
   update_interval: 60
   data_retention_days: 365
 schema:
-  message: "str?"
   grid_import_energy_sensor: "str?"
   grid_import_energy_sensor_daily: "bool?"
   grid_export_energy_sensor: "str?"

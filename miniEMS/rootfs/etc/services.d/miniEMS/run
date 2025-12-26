@@ -5,14 +5,7 @@
 # ==============================================================================
 
 # Declare variables
-declare message
 declare port
-
-## Get the 'message' key from the user config options.
-message=$(bashio::config 'message')
-
-## Print the message the user supplied, defaults to "Hello World..."
-bashio::log.info "${message:="Hello World..."}"
 
 ## Get the ingress port from Home Assistant
 port=$(bashio::addon.ingress_port)

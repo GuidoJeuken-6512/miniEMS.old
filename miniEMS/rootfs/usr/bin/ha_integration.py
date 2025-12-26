@@ -135,6 +135,15 @@ def get_sensors_from_ha(filter_type: Optional[str] = None) -> list:
                                 "name": state.get("attributes", {}).get("friendly_name", entity_id),
                                 "state": state.get("state", "")
                             })
+                    elif filter_type == "power":
+                        # Filter for power sensors (W, kW)
+                        unit = state.get("attributes", {}).get("unit_of_measurement", "").lower()
+                        if "power" in entity_id.lower() or "w" in unit or "kw" in unit:
+                            sensors.append({
+                                "entity_id": entity_id,
+                                "name": state.get("attributes", {}).get("friendly_name", entity_id),
+                                "state": state.get("state", "")
+                            })
                     elif filter_type == "soc":
                         if any(term in entity_id.lower() for term in ["soc", "charge", "level", "battery"]):
                             sensors.append({
