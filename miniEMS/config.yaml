@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration#add-on-config
 name: miniEMS
-version: "1.5.0"
+version: "1.8.0"
 slug: miniems
 description: miniEMS add-on
 url: "https://github.com/GuidoJeuken-6512/miniEMS/tree/main/miniEMS"
@@ -16,22 +16,47 @@ map:
   - share:rw
 options:
   message: "Hello world..."
-  grid_power_sensor: ""
-  pv_power_string1: ""
-  pv_power_string2: ""
-  pv_power_string3: ""
-  battery_power_sensor: ""
+  grid_import_energy_sensor: ""
+  grid_import_energy_sensor_daily: false
+  grid_export_energy_sensor: ""
+  grid_export_energy_sensor_daily: false
+  pv_energy_sensor: ""
+  pv_energy_sensor_daily: false
+  battery_charge_energy_sensor: ""
+  battery_charge_energy_sensor_daily: false
+  battery_discharge_energy_sensor: ""
+  battery_discharge_energy_sensor_daily: false
+  house_energy_sensor: ""
+  house_energy_sensor_daily: false
   battery_soc_sensor: ""
   electricity_price_sensor: ""
   ha_api_token: ""
+  battery_strategy_type: "threshold"
+  price_threshold: 0.20
+  charge_schedule: ""
+  schedule_config: ""
+  update_interval: 60
+  data_retention_days: 365
 schema:
   message: "str?"
-  grid_power_sensor: "str?"
-  pv_power_string1: "str?"
-  pv_power_string2: "str?"
-  pv_power_string3: "str?"
-  battery_power_sensor: "str?"
+  grid_import_energy_sensor: "str?"
+  grid_import_energy_sensor_daily: "bool?"
+  grid_export_energy_sensor: "str?"
+  grid_export_energy_sensor_daily: "bool?"
+  pv_energy_sensor: "str?"
+  pv_energy_sensor_daily: "bool?"
+  battery_charge_energy_sensor: "str?"
+  battery_charge_energy_sensor_daily: "bool?"
+  battery_discharge_energy_sensor: "str?"
+  battery_discharge_energy_sensor_daily: "bool?"
+  house_energy_sensor: "str?"
+  house_energy_sensor_daily: "bool?"
   battery_soc_sensor: "str?"
   electricity_price_sensor: "str?"
   ha_api_token: "str?"
-
+  battery_strategy_type: "str?"
+  price_threshold: "float?"
+  charge_schedule: "str?"
+  schedule_config: "str?"
+  update_interval: "int?"
+  data_retention_days: "int?"

@@ -1,5 +1,80 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 1.7.0
+
+### Neue Features:
+- **Energie-Sensoren statt Power-Sensoren**: Umstellung auf kumulative Energie-Sensoren (kWh) für genauere Berechnungen
+- **Automatische Sensor-Typ-Erkennung**: System erkennt automatisch, ob Sensoren kumulativ (total) oder täglich zurückgesetzt (daily) sind
+- **Automatische Einheiten-Umrechnung**: Unterstützt kWh, Wh (automatisch zu kWh) und MWh (automatisch zu kWh)
+- **Datenbank-Migrationssystem**: Versionsbasiertes System für Datenbank-Schema-Änderungen
+- **Robuste Berechnung**: Unterstützt sowohl kumulative als auch täglich zurückgesetzte Sensoren in derselben Installation
+
+### Technische Verbesserungen:
+- Umstellung von Power-Sensoren (Watt) auf Energie-Sensoren (kWh, kumulativ)
+- Automatische Erkennung von Sensor-Typen (total vs. daily) basierend auf historischen Daten
+- Automatische Normalisierung von Energie-Einheiten (Wh → kWh, MWh → kWh)
+- Verbesserte Kostenberechnung mit direkten Energie-Differenzen statt Zeitintegration
+- Migrationssystem für zukünftige Datenbank-Änderungen
+- Bereinigung alter Power-Sensor-Konfigurationen
+
+### Datenbank-Änderungen:
+- Neue Felder in `energy_readings`: `grid_energy_kwh`, `battery_charge_energy_kwh`, `battery_discharge_energy_kwh`, `pv_energy_kwh`, `house_energy_kwh`
+- Entfernte Felder: `grid_power`, `battery_power`, `pv_power`
+- Neue Tabelle: `schema_migrations` für Migrations-Tracking
+
+### Konfiguration:
+- Neue Optionen: `grid_energy_sensor`, `pv_energy_sensor`, `battery_charge_energy_sensor`, `battery_discharge_energy_sensor`, `house_energy_sensor`
+- Entfernte Optionen: `grid_power_sensor`, `pv_power_string1/2/3`, `battery_power_sensor`
+- Automatische Bereinigung alter Konfigurationsfelder
+
+### API-Änderungen:
+- `GET /api/sensors/energy` - Neue Endpunkt für Energie-Sensoren (ersetzt `/api/sensors/power`)
+
+### Migration:
+- Alte Datenbank wird automatisch migriert (alte Power-Daten werden gelöscht)
+- Alte Konfigurationsfelder werden automatisch bereinigt
+- Siehe [docs/migrations.md](../docs/migrations.md) für Details zum Migrationssystem
+
+## 1.6.0
+
+### Neue Features:
+- **Energiekosten-Management System**: Umfassende Kostenanalyse mit Vergleich mit/ohne Batterie-Strategie
+- **SQLite-Datenbank**: Persistente Speicherung historischer Sensordaten und Kostenberechnungen
+- **Grafische Visualisierung**: Chart.js-basierte Diagramme für Kostenvergleiche
+- **Flexible Batterie-Strategien**:
+  - Schwellwert-basierte Strategie (Preis unter Schwellwert)
+  - Zeitplan-basierte Strategie mit mehreren Zeitslots
+- **Zeitplan-Konfiguration**:
+  - Mehrere Zeitslots mit individuellen Preisen pro kWh
+  - Wochentage-Auswahl pro Zeitslot
+  - Automatische Validierung (Überschneidungen, Lücken)
+- **Home Assistant Sensoren**: Automatische Erstellung von Kosten-Sensoren als Entities
+- **Verbesserte Kostenberechnung**: Präzise Berechnung mit Zeitdifferenzen und korrekter Batterie-Logik
+- **Modulare Code-Struktur**: Refactoring in separate Module (config.py, database.py, cost_calculation.py, ha_integration.py, utils.py)
+- **UI-Verbesserungen**:
+  - Kompakterer Header mit Logo
+  - Verbesserte Navigation
+  - Neue Energiekosten-Seite
+
+### Technische Verbesserungen:
+- Refactoring der Python-Codebasis in modulare Struktur
+- Verbesserte Kostenberechnungslogik mit korrekter Zeitberechnung
+- Schedule-Validierung in utils.py zentralisiert
+- Atomare Datei-Schreibvorgänge für Konfiguration
+- Erweiterte API-Endpunkte für Kostenanalyse
+
+### API-Erweiterungen:
+- `GET /energy-costs` - Neue Energiekosten-Seite
+- `GET /api/energy-costs/compare` - Kostenvergleich für Zeitraum
+- `GET /api/energy-costs/sensors` - Liste aller Kosten-Sensoren
+- `POST /api/energy-costs/calculate` - Kosten berechnen
+- `POST /api/schedule/validate` - Zeitplan validieren
+
+### Konfiguration:
+- Neue Option: `battery_strategy_type` (threshold/schedule)
+- Neue Option: `schedule_config` (flexibler Zeitplan)
+- Neue Option: `update_interval` (Aktualisierungsintervall)
+
 ## 1.5.0
 
 - Added electricity price sensor configuration option
@@ -56,4 +131,3 @@
 - Added Hello World web interface
 - Integrated Home Assistant Ingress for web UI access
 - Web interface accessible through Home Assistant menu
-

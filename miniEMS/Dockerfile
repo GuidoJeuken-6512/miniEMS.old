@@ -17,7 +17,8 @@ RUN \
     pip3 install --no-cache-dir \
     fastapi==0.104.1 \
     uvicorn==0.24.0 \
-    requests==2.31.0
+    requests==2.31.0 \
+    packaging
 
 # Copy root filesystem
 COPY rootfs /
