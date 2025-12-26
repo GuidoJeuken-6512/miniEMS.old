@@ -1,5 +1,35 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 1.8.1
+
+### Bugfixes:
+- **Behobene Berechtigungen**: `run`-Skripte haben jetzt korrekte Ausführungsrechte im Docker-Container
+- **Optimierte Installation**: Verbesserte Dockerfile-Struktur für besseres Caching und schnellere Builds
+- **requirements.txt**: Python-Abhängigkeiten in separater Datei für optimiertes Layer-Caching
+
+### Technische Verbesserungen:
+- Dockerfile optimiert: Separate RUN-Layer für besseres Caching
+- requirements.txt hinzugefügt für bessere Build-Performance
+- Automatische Berechtigungsvergabe für run-Skripte und Python-Dateien im Container
+
+## 1.8.0
+
+### Neue Features:
+- **Grid Import/Export Trennung**: Separate Sensoren für Grid-Import und Grid-Export
+- **Sensor-Typ Konfiguration**: Checkboxen für jeden Sensor zur expliziten Konfiguration (täglich zurückgesetzt vs. kumulativ)
+- **Intelligente Auto-Erkennung**: Automatische Erkennung basierend auf Sensornamen ("today" = daily) und Tag-Grenzen
+- **Datenbank-Housekeeping**: Automatische Löschung alter Daten basierend auf konfigurierbarer Aufbewahrungsdauer
+
+### Technische Verbesserungen:
+- Separate Datenbankfelder für Grid-Import und Grid-Export
+- Konfigurierbare Sensor-Typen mit Fallback auf Auto-Erkennung
+- UI: Checkboxen mit Erklärungen für jeden Sensor
+- Automatische Erkennung: Sensorname (z.B. "today") und Tag-Grenzen-Analyse
+
+### Datenbank-Änderungen:
+- Migration 1.8.0: `grid_energy_kwh` aufgeteilt in `grid_import_energy_kwh` und `grid_export_energy_kwh`
+- Neue Konfigurationsfelder: `grid_import_energy_sensor_daily`, `grid_export_energy_sensor_daily`, etc.
+
 ## 1.7.0
 
 ### Neue Features:

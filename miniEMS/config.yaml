@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration#add-on-config
 name: miniEMS
-version: "1.8.0"
+version: "1.8.1"
 slug: miniems
 description: miniEMS add-on
 url: "https://github.com/GuidoJeuken-6512/miniEMS/tree/main/miniEMS"

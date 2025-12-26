@@ -13,6 +13,7 @@ import os
 import json
 import subprocess
 import re
+from const import VERSION
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -29,7 +30,7 @@ async def lifespan(app: FastAPI):
     # Shutdown
     print("Shutting down miniEMS application...")
 
-app = FastAPI(title="miniEMS", version="1.3.0", lifespan=lifespan)
+app = FastAPI(title="miniEMS", version=VERSION, lifespan=lifespan)
 
 # Configure CORS for Home Assistant Ingress
 app.add_middleware(

@@ -5,7 +5,7 @@ All application-wide constants are defined here
 """
 
 # Application Version (must match config.yaml)
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 
 # File Paths
 DATA_DIR = "/data"
