@@ -9,9 +9,7 @@ arch:
   - amd64
 init: false
 ingress: true
-ingress_port: 8099
 homeassistant_api: true
-icon: true
 map:
   - share:rw
 options:

@@ -8,18 +8,22 @@ RUN \
     curl -sSLf -o /usr/bin/tempio \
     "https://github.com/home-assistant/tempio/releases/download/${TEMPIO_VERSION}/tempio_${BUILD_ARCH}"
 
-# Install Python and pip
+# Install Python and pip (separate layer for better caching)
 RUN \
     apk add --no-cache \
     python3 \
-    py3-pip \
-    && \
-    pip3 install --no-cache-dir \
-    fastapi==0.104.1 \
-    uvicorn==0.24.0 \
-    requests==2.31.0 \
-    packaging
+    py3-pip
 
-# Copy root filesystem
+# Copy requirements first for better caching
+COPY requirements.txt /tmp/requirements.txt
+
+# Install Python packages (separate layer for better caching)
+# Using --no-cache-dir to reduce image size, but this layer will be cached
+RUN \
+    pip3 install --no-cache-dir --upgrade pip && \
+    pip3 install --no-cache-dir -r /tmp/requirements.txt && \
+    rm /tmp/requirements.txt
+
+# Copy root filesystem (this should be last to maximize cache hits)
 COPY rootfs /
 
