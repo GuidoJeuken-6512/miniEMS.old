@@ -203,6 +203,7 @@ def update_ha_sensor(entity_id: str, value: float, friendly_name: str, scenario:
                 "unit_of_measurement": "€",
                 "friendly_name": friendly_name,
                 "device_class": "monetary",
+                "state_class": "total_increasing",  # Required for statistics in Home Assistant
                 "last_update": datetime.datetime.now().isoformat(),
                 "scenario": scenario,
                 "metric": metric,
