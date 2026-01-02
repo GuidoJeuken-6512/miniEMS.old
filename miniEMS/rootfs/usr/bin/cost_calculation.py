@@ -6,17 +6,100 @@ Calculates energy costs based on power sensors for precise dynamic pricing
 
 import datetime
 import sqlite3
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 from const import DB_PATH
 
 
 # Store previous reading for delta calculation
 _prev_reading = None
+_initialized = False  # Track if we have a valid previous reading
+
+
+def load_last_reading_from_db() -> Optional[Dict]:
+    """
+    Load the last cost reading from database to initialize _prev_reading after restart
+
+    Returns:
+        Dict with timestamp and grid_power_w, or None if not found
+    """
+    try:
+        db_path = DB_PATH
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        # Get the most recent reading from energy_costs table
+        # We need to reconstruct grid_power_w from grid_import_kwh and grid_export_kwh
+        # and the time difference
+        cursor.execute("""
+            SELECT timestamp, grid_import_kwh, grid_export_kwh
+            FROM energy_costs
+            ORDER BY timestamp DESC
+            LIMIT 1
+        """)
+
+        row = cursor.fetchone()
+        conn.close()
+
+        if row:
+            # We can't perfectly reconstruct grid_power_w, but we can estimate
+            # For initialization, we'll use 0 as a safe default
+            # The actual calculation will start with the second reading
+            return {
+                "timestamp": row["timestamp"],
+                "grid_power_w": 0.0  # Safe default, will be updated on first real reading
+            }
+        return None
+    except Exception as e:
+        print(f"Error loading last reading from DB: {e}")
+        return None
+
+
+def initialize_prev_reading():
+    """Initialize _prev_reading from database on startup"""
+    global _prev_reading, _initialized
+    if not _initialized:
+        _prev_reading = load_last_reading_from_db()
+        _initialized = True
+        if _prev_reading:
+            print(f"Initialized previous reading from DB: {_prev_reading['timestamp']}")
+        else:
+            print("No previous reading found in DB, will skip first calculation")
+
+
+def validate_values(grid_power_w: float, electricity_price: float) -> Tuple[bool, str]:
+    """
+    Validate input values for reasonableness
+
+    Returns:
+        (is_valid, error_message)
+    """
+    # Check for None or invalid types
+    if grid_power_w is None or electricity_price is None:
+        return False, "Grid power or electricity price is None"
+
+    # Check for NaN or infinite values
+    import math
+    if math.isnan(grid_power_w) or math.isinf(grid_power_w):
+        return False, f"Grid power is NaN or infinite: {grid_power_w}"
+    if math.isnan(electricity_price) or math.isinf(electricity_price):
+        return False, f"Electricity price is NaN or infinite: {electricity_price}"
+
+    # Check for reasonable power range (e.g., -20kW to +20kW for residential)
+    if abs(grid_power_w) > 20000:
+        return False, f"Grid power out of reasonable range: {grid_power_w}W"
+
+    # Check for reasonable price range (e.g., 0.01 to 1.0 €/kWh or 1 to 100 Cent/kWh)
+    if electricity_price < 0 or electricity_price > 100:
+        return False, f"Electricity price out of reasonable range: {electricity_price}"
+
+    return True, ""
 
 
 def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed_in_tariff: float, update_interval: int) -> Optional[Dict]:
     """
     Calculate cost increment for current update interval based on power sensor
+    Robust against restarts, null values, and large deltas
 
     Args:
         grid_power_w: Current grid power in Watts (positive = import, negative = export)
@@ -27,9 +110,19 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
     Returns:
         Dict with cost increment details or None on error
     """
-    global _prev_reading
+    global _prev_reading, _initialized
 
     try:
+        # Initialize from DB if not done yet
+        if not _initialized:
+            initialize_prev_reading()
+
+        # Validate input values
+        is_valid, error_msg = validate_values(grid_power_w, electricity_price)
+        if not is_valid:
+            print(f"Validation failed: {error_msg}, skipping calculation")
+            return None
+
         # Convert price to €/kWh if needed
         price_eur = electricity_price
         if price_eur > 1.0:  # Likely in Cent
@@ -38,22 +131,65 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
         # Get current timestamp
         current_timestamp = datetime.datetime.now().isoformat()
 
+        # Check for large delta in grid_power_w
+        if _prev_reading is not None and _prev_reading.get("grid_power_w") is not None:
+            prev_power = _prev_reading.get("grid_power_w")
+            power_delta = abs(grid_power_w - prev_power)
+
+            # If delta is too large (e.g., > 10kW), it might be a sensor error or restart
+            # Skip this calculation to avoid incorrect values
+            if power_delta > 10000:  # 10kW threshold
+                print(f"Large power delta detected: {power_delta}W (prev: {prev_power}W, curr: {grid_power_w}W), skipping calculation")
+                # Update timestamp but keep previous power value
+                _prev_reading = {
+                    "timestamp": current_timestamp,
+                    "grid_power_w": prev_power  # Keep previous value
+                }
+                return None
+
         # Calculate time difference
         if _prev_reading is None:
-            # First reading: use update_interval
-            time_diff_seconds = update_interval
-            prev_timestamp = current_timestamp
+            # First reading after restart: skip calculation, just store the value
+            print("First reading after restart, skipping calculation (will start with second reading)")
+            _prev_reading = {
+                "timestamp": current_timestamp,
+                "grid_power_w": grid_power_w
+            }
+            return None
         else:
             # Calculate actual time difference
             try:
                 prev_timestamp = _prev_reading.get("timestamp")
+                if not prev_timestamp:
+                    # Invalid previous reading, skip
+                    print("Invalid previous reading timestamp, skipping calculation")
+                    _prev_reading = {
+                        "timestamp": current_timestamp,
+                        "grid_power_w": grid_power_w
+                    }
+                    return None
+
                 prev_dt = datetime.datetime.fromisoformat(prev_timestamp.replace('Z', '+00:00'))
                 curr_dt = datetime.datetime.fromisoformat(current_timestamp.replace('Z', '+00:00'))
                 time_diff_seconds = (curr_dt - prev_dt).total_seconds()
+
+                # Validate time difference
+                if time_diff_seconds <= 0:
+                    print(f"Invalid time difference: {time_diff_seconds}s, skipping calculation")
+                    return None
+
                 # Use update_interval as fallback if time diff is unreasonable
-                if time_diff_seconds <= 0 or time_diff_seconds > update_interval * 2:
+                # Allow up to 3x the interval to account for delays
+                if time_diff_seconds > update_interval * 3:
+                    print(f"Time difference too large: {time_diff_seconds}s (expected ~{update_interval}s), using update_interval")
                     time_diff_seconds = update_interval
-            except Exception:
+                elif time_diff_seconds < update_interval * 0.5:
+                    # Too short, might be duplicate reading
+                    print(f"Time difference too short: {time_diff_seconds}s, skipping calculation")
+                    return None
+
+            except Exception as e:
+                print(f"Error calculating time difference: {e}, using update_interval")
                 time_diff_seconds = update_interval
 
         time_diff_hours = time_diff_seconds / 3600.0
@@ -65,6 +201,17 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
 
         grid_import_kwh = (grid_import_w / 1000.0) * time_diff_hours
         grid_export_kwh = (grid_export_w / 1000.0) * time_diff_hours
+
+        # Validate calculated energy values (should be reasonable)
+        if grid_import_kwh < 0 or grid_export_kwh < 0:
+            print(f"Invalid energy values: import={grid_import_kwh}kWh, export={grid_export_kwh}kWh, skipping")
+            return None
+
+        # Check for unreasonably large energy values (e.g., > 1kWh in 9 seconds would be > 400kW)
+        max_reasonable_kwh = (20000 / 1000.0) * time_diff_hours  # 20kW max power
+        if grid_import_kwh > max_reasonable_kwh or grid_export_kwh > max_reasonable_kwh:
+            print(f"Unreasonably large energy values: import={grid_import_kwh}kWh, export={grid_export_kwh}kWh, skipping")
+            return None
 
         # Calculate costs
         cost_import_eur = grid_import_kwh * price_eur
@@ -96,6 +243,88 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
         import traceback
         traceback.print_exc()
         return None
+
+
+def save_house_consumption_cost(timestamp: str, hypothetical_cost_eur: float, actual_cost_eur: float) -> bool:
+    """
+    Save house consumption cost increment to database
+
+    Args:
+        timestamp: Timestamp of the reading
+        hypothetical_cost_eur: Hypothetical cost without PV (load_power * price)
+        actual_cost_eur: Actual cost with PV (load_power * price - pv_power * price if PV covers load)
+
+    Returns:
+        True if successful, False otherwise
+    """
+    try:
+        db_path = DB_PATH
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Check if table exists
+        cursor.execute("""
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name='house_consumption_costs'
+        """)
+        if not cursor.fetchone():
+            # Table doesn't exist, create it
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS house_consumption_costs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp DATETIME NOT NULL,
+                    hypothetical_cost_eur REAL,
+                    actual_cost_eur REAL
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_house_costs_timestamp ON house_consumption_costs(timestamp)
+            """)
+
+        cursor.execute("""
+            INSERT INTO house_consumption_costs (timestamp, hypothetical_cost_eur, actual_cost_eur)
+            VALUES (?, ?, ?)
+        """, (timestamp, hypothetical_cost_eur, actual_cost_eur))
+
+        conn.commit()
+        conn.close()
+        return True
+    except Exception as e:
+        print(f"Error saving house consumption cost: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def calculate_house_consumption_cost(load_power_w: float, pv_power_w: float, electricity_price: float,
+                                     time_diff_hours: float) -> Tuple[float, float]:
+    """
+    Calculate house consumption costs
+
+    Args:
+        load_power_w: Load power in Watts (house consumption)
+        pv_power_w: PV power in Watts (solar generation)
+        electricity_price: Electricity price in €/kWh
+        time_diff_hours: Time difference in hours
+
+    Returns:
+        Tuple of (hypothetical_cost_eur, actual_cost_eur)
+        - hypothetical_cost_eur: Cost if all load came from grid
+        - actual_cost_eur: Cost considering PV self-consumption
+    """
+    # Convert power to kWh
+    load_kwh = (load_power_w / 1000.0) * time_diff_hours
+    pv_kwh = (pv_power_w / 1000.0) * time_diff_hours
+
+    # Hypothetical cost: all load from grid
+    hypothetical_cost_eur = load_kwh * electricity_price
+
+    # Actual cost: load minus self-consumed PV
+    # Self-consumed PV is the minimum of PV generation and load
+    self_consumed_pv_kwh = min(pv_kwh, load_kwh)
+    actual_cost_eur = (load_kwh - self_consumed_pv_kwh) * electricity_price
+
+    return (hypothetical_cost_eur, actual_cost_eur)
 
 
 def save_cost_reading(timestamp: str, grid_import_kwh: float, grid_export_kwh: float,
@@ -195,7 +424,7 @@ def calculate_accumulated_costs(start_date: str, end_date: str) -> Dict:
         print(f"Error calculating accumulated costs: {e}")
         import traceback
         traceback.print_exc()
-        return {
+    return {
             "total_cost_import_eur": 0.0,
             "total_revenue_export_eur": 0.0,
             "total_net_cost_eur": 0.0,
@@ -229,3 +458,215 @@ def get_total_costs() -> Dict:
     """Get total costs from all time"""
     return calculate_accumulated_costs("1970-01-01", "2099-12-31")
 
+
+def get_daily_costs_history(days: int = 30) -> list:
+    """
+    Get daily costs history for the last N days
+
+    Args:
+        days: Number of days to retrieve (default: 30)
+
+    Returns:
+        List of dicts with daily cost data:
+        - date (YYYY-MM-DD)
+        - grid_cost_eur (tatsächliche Grid-Kosten)
+        - house_cost_eur (hypothetische Haus-Kosten ohne PV) - falls verfügbar
+        - house_cost_with_pv_eur (Haus-Kosten mit PV-Nutzung) - falls verfügbar
+    """
+    try:
+        db_path = DB_PATH
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        # Calculate date range
+        end_date = datetime.datetime.now()
+        start_date = end_date - datetime.timedelta(days=days)
+
+        start_query = start_date.strftime("%Y-%m-%d") + "T00:00:00"
+        end_query = end_date.strftime("%Y-%m-%d") + "T23:59:59"
+
+        # Get daily aggregated costs from energy_costs table
+        cursor.execute("""
+            SELECT
+                DATE(timestamp) as date,
+                SUM(net_cost_eur) as grid_cost_eur
+            FROM energy_costs
+            WHERE timestamp >= ? AND timestamp <= ?
+            GROUP BY DATE(timestamp)
+            ORDER BY date
+        """, (start_query, end_query))
+
+        rows = cursor.fetchall()
+
+        # Check if house_consumption_costs table exists
+        house_costs_available = False
+        try:
+            cursor.execute("""
+                SELECT name FROM sqlite_master
+                WHERE type='table' AND name='house_consumption_costs'
+            """)
+            if cursor.fetchone():
+                house_costs_available = True
+        except Exception:
+            pass
+
+        # Get house consumption costs if available
+        house_costs_data = {}
+        if house_costs_available:
+            cursor.execute("""
+                SELECT
+                    DATE(timestamp) as date,
+                    SUM(hypothetical_cost_eur) as house_cost_eur,
+                    SUM(actual_cost_eur) as house_cost_with_pv_eur
+                FROM house_consumption_costs
+                WHERE timestamp >= ? AND timestamp <= ?
+                GROUP BY DATE(timestamp)
+                ORDER BY date
+            """, (start_query, end_query))
+
+            house_rows = cursor.fetchall()
+            for row in house_rows:
+                date_str = row["date"]
+                house_costs_data[date_str] = {
+                    "house_cost_eur": row["house_cost_eur"] or 0.0,
+                    "house_cost_with_pv_eur": row["house_cost_with_pv_eur"] or 0.0
+                }
+
+        conn.close()
+
+        # Build result list
+        result = []
+        for row in rows:
+            date_str = row["date"]
+            grid_cost = row["grid_cost_eur"] or 0.0
+
+            daily_data = {
+                "date": date_str,
+                "grid_cost_eur": round(grid_cost, 2)
+            }
+
+            # Add house costs if available
+            if date_str in house_costs_data:
+                daily_data["house_cost_eur"] = round(house_costs_data[date_str]["house_cost_eur"], 2)
+                daily_data["house_cost_with_pv_eur"] = round(house_costs_data[date_str]["house_cost_with_pv_eur"], 2)
+            else:
+                # If house_consumption_costs not available, calculate from energy_readings
+                # Haus-Kosten = Hausverbrauch × Durchschnittspreis
+                # For now, set to None to indicate not available
+                daily_data["house_cost_eur"] = None
+                daily_data["house_cost_with_pv_eur"] = None
+
+            result.append(daily_data)
+
+        return result
+
+    except Exception as e:
+        print(f"Error getting daily costs history: {e}")
+        import traceback
+        traceback.print_exc()
+        return []
+
+
+def get_hourly_costs_today() -> list:
+    """
+    Get hourly cumulative costs for today (for graph display)
+
+    Returns:
+        List of dicts with hourly cost data:
+        - timestamp (ISO format)
+        - grid_cost_eur (cumulative)
+        - house_cost_eur (cumulative, if available)
+        - house_cost_with_pv_eur (cumulative, if available)
+    """
+    try:
+        db_path = DB_PATH
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        # Get today's date
+        today = datetime.datetime.now().strftime("%Y-%m-%d")
+        start_query = today + "T00:00:00"
+        end_query = today + "T23:59:59"
+
+        # Get all cost readings for today, ordered by timestamp
+        cursor.execute("""
+            SELECT
+                timestamp,
+                net_cost_eur as grid_cost_eur
+            FROM energy_costs
+            WHERE timestamp >= ? AND timestamp <= ?
+            ORDER BY timestamp
+        """, (start_query, end_query))
+
+        rows = cursor.fetchall()
+
+        # Check if house_consumption_costs table exists
+        house_costs_available = False
+        house_costs_data = {}
+        try:
+            cursor.execute("""
+                SELECT name FROM sqlite_master
+                WHERE type='table' AND name='house_consumption_costs'
+            """)
+            if cursor.fetchone():
+                house_costs_available = True
+
+                # Get house consumption costs for today
+                cursor.execute("""
+                    SELECT
+                        timestamp,
+                        hypothetical_cost_eur as house_cost_eur,
+                        actual_cost_eur as house_cost_with_pv_eur
+                    FROM house_consumption_costs
+                    WHERE timestamp >= ? AND timestamp <= ?
+                    ORDER BY timestamp
+                """, (start_query, end_query))
+
+                house_rows = cursor.fetchall()
+                for row in house_rows:
+                    house_costs_data[row["timestamp"]] = {
+                        "house_cost_eur": row["house_cost_eur"] or 0.0,
+                        "house_cost_with_pv_eur": row["house_cost_with_pv_eur"] or 0.0
+                    }
+        except Exception:
+            pass
+
+        conn.close()
+
+        # Build result list with cumulative values
+        result = []
+        cumulative_grid = 0.0
+        cumulative_house = 0.0
+        cumulative_house_pv = 0.0
+
+        for row in rows:
+            timestamp = row["timestamp"]
+            grid_cost = row["grid_cost_eur"] or 0.0
+            cumulative_grid += grid_cost
+
+            hourly_data = {
+                "timestamp": timestamp,
+                "grid_cost_eur": round(cumulative_grid, 2)
+            }
+
+            # Add house costs if available
+            if timestamp in house_costs_data:
+                cumulative_house += house_costs_data[timestamp]["house_cost_eur"]
+                cumulative_house_pv += house_costs_data[timestamp]["house_cost_with_pv_eur"]
+                hourly_data["house_cost_eur"] = round(cumulative_house, 2)
+                hourly_data["house_cost_with_pv_eur"] = round(cumulative_house_pv, 2)
+            else:
+                hourly_data["house_cost_eur"] = None
+                hourly_data["house_cost_with_pv_eur"] = None
+
+            result.append(hourly_data)
+
+        return result
+
+    except Exception as e:
+        print(f"Error getting hourly costs for today: {e}")
+        import traceback
+        traceback.print_exc()
+        return []

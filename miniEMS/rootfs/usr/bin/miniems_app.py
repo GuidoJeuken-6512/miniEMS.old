@@ -151,6 +151,8 @@ def cost_calculation_worker():
 
             # Read power and price sensors (fast update for precise cost calculation)
             grid_power_w = None
+            load_power_w = None
+            pv_power_w = None
             electricity_price = None
 
             if config.grid_power_sensor:
@@ -158,6 +160,22 @@ def cost_calculation_worker():
                 if power_data.get("available"):
                     try:
                         grid_power_w = float(power_data.get("state", 0))
+                    except (ValueError, TypeError):
+                        pass
+
+            if config.load_power_sensor:
+                load_data = get_sensor_value(config.load_power_sensor)
+                if load_data.get("available"):
+                    try:
+                        load_power_w = float(load_data.get("state", 0))
+                    except (ValueError, TypeError):
+                        pass
+
+            if config.pv_power_sensor:
+                pv_data = get_sensor_value(config.pv_power_sensor)
+                if pv_data.get("available"):
+                    try:
+                        pv_power_w = float(pv_data.get("state", 0))
                     except (ValueError, TypeError):
                         pass
 
@@ -171,11 +189,36 @@ def cost_calculation_worker():
 
             # Calculate and save cost increment if power sensor and price are available
             if grid_power_w is not None and electricity_price is not None:
-                from cost_calculation import calculate_cost_increment
+                from cost_calculation import calculate_cost_increment, calculate_house_consumption_cost, save_house_consumption_cost
+                import datetime
+
                 try:
-                    calculate_cost_increment(grid_power_w, electricity_price, config.feed_in_tariff, config.cost_calculation_interval)
+                    result = calculate_cost_increment(grid_power_w, electricity_price, config.feed_in_tariff, config.cost_calculation_interval)
+
+                    # Calculate house consumption costs if load_power and pv_power are available
+                    if result and load_power_w is not None and pv_power_w is not None:
+                        # Use the same time difference as cost calculation (update interval)
+                        time_diff_seconds = config.cost_calculation_interval
+                        time_diff_hours = time_diff_seconds / 3600.0
+
+                        # Convert price to €/kWh if needed
+                        price_eur = electricity_price
+                        if price_eur > 1.0:  # Likely in Cent
+                            price_eur = price_eur / 100.0
+
+                        # Calculate house costs
+                        hypothetical_cost, actual_cost = calculate_house_consumption_cost(
+                            load_power_w, pv_power_w, price_eur, time_diff_hours
+                        )
+
+                        # Save house consumption cost (use same timestamp as cost calculation)
+                        current_timestamp = datetime.datetime.now().isoformat()
+                        save_house_consumption_cost(current_timestamp, hypothetical_cost, actual_cost)
+
                 except Exception as e:
                     print(f"Error calculating cost increment: {e}")
+                    import traceback
+                    traceback.print_exc()
 
             # Wait for next interval (9 seconds)
             interval = config.cost_calculation_interval if config.cost_calculation_interval > 0 else DEFAULT_COST_CALCULATION_INTERVAL
@@ -377,6 +420,8 @@ async def get_config():
         "battery_soc_sensor": config.battery_soc_sensor,
         "electricity_price_sensor": config.electricity_price_sensor,
         "grid_power_sensor": config.grid_power_sensor,
+        "pv_power_sensor": config.pv_power_sensor,
+        "load_power_sensor": config.load_power_sensor,
         "feed_in_tariff": config.feed_in_tariff,
         "battery_strategy_type": config.battery_strategy_type,
         "price_threshold": config.price_threshold,
@@ -440,6 +485,10 @@ async def save_config_endpoint(request: Request):
                 return value.lower() in ("true", "1", "yes", "on")
             return bool(value) if value is not None else default
 
+        # Debug: Log received data
+        print(f"Received pv_power_sensor: {data.get('pv_power_sensor', 'NOT FOUND')}")
+        print(f"Received load_power_sensor: {data.get('load_power_sensor', 'NOT FOUND')}")
+
         # Create SensorConfig from request data
         try:
             config = SensorConfig(
@@ -461,6 +510,8 @@ async def save_config_endpoint(request: Request):
                 battery_soc_sensor=data.get("battery_soc_sensor", "") or "",
                 electricity_price_sensor=data.get("electricity_price_sensor", "") or "",
                 grid_power_sensor=data.get("grid_power_sensor", "") or "",
+                pv_power_sensor=data.get("pv_power_sensor", "") or "",
+                load_power_sensor=data.get("load_power_sensor", "") or "",
                 feed_in_tariff=float(data.get("feed_in_tariff", DEFAULT_FEED_IN_TARIFF)),
                 battery_strategy_type=data.get("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE) or DEFAULT_BATTERY_STRATEGY_TYPE,
                 price_threshold=price_threshold,
@@ -824,6 +875,42 @@ async def root():
             .refresh-btn:hover {
                 background: #0288d1;
             }
+            .config-warning {
+                background: #fff3cd;
+                border: 1px solid #ffc107;
+                border-left: 4px solid #ff9800;
+                border-radius: 8px;
+                padding: 15px 20px;
+                margin-bottom: 20px;
+                display: none;
+            }
+            .config-warning.show {
+                display: block;
+            }
+            .config-warning h4 {
+                color: #856404;
+                margin: 0 0 10px 0;
+                font-size: 16px;
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+            .config-warning ul {
+                margin: 10px 0 0 0;
+                padding-left: 20px;
+                color: #856404;
+            }
+            .config-warning li {
+                margin: 5px 0;
+            }
+            .config-warning a {
+                color: #03a9f4;
+                text-decoration: none;
+                font-weight: bold;
+            }
+            .config-warning a:hover {
+                text-decoration: underline;
+            }
         </style>
     </head>
     <body>
@@ -848,6 +935,13 @@ async def root():
                 <button onclick="loadSensorValues()" style="padding: 10px 20px; background-color: #4caf50; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: bold; margin-left: 10px;">
                     Aktualisieren
                 </button>
+            </div>
+
+            <div class="config-warning" id="configWarning">
+                <h4>⚠️ Sensor-Konfiguration unvollständig</h4>
+                <p>Folgende Sensoren sind nicht konfiguriert:</p>
+                <ul id="missingSensorsList"></ul>
+                <p style="margin-top: 10px;">Bitte konfigurieren Sie die fehlenden Sensoren in der <a href="./config">Konfiguration</a>.</p>
             </div>
 
             <div class="sensors-grid" id="sensorsGrid">
@@ -1099,8 +1193,73 @@ async def root():
                 }
             }
 
+            async function checkSensorConfiguration() {
+                try {
+                    const response = await fetch('./api/config');
+                    const config = await response.json();
+
+                    const missingSensors = [];
+                    const sensorLabels = {
+                        grid_import_energy_sensor: 'Grid Import Energie',
+                        grid_export_energy_sensor: 'Grid Export Energie',
+                        pv_energy_sensor: 'PV Energie',
+                        battery_charge_energy_sensor: 'Batterie Lade-Energie',
+                        battery_discharge_energy_sensor: 'Batterie Entlade-Energie',
+                        house_energy_sensor: 'Haus Energie',
+                        battery_soc_sensor: 'Battery SOC',
+                        electricity_price_sensor: 'Strompreis',
+                        grid_power_sensor: 'Grid Power',
+                        pv_power_sensor: 'PV Power',
+                        load_power_sensor: 'Load Power'
+                    };
+
+                    // Check required sensors
+                    const requiredSensors = [
+                        'grid_import_energy_sensor',
+                        'pv_energy_sensor',
+                        'house_energy_sensor',
+                        'electricity_price_sensor'
+                    ];
+
+                    requiredSensors.forEach(sensorKey => {
+                        if (!config[sensorKey] || config[sensorKey].trim() === '') {
+                            missingSensors.push(sensorLabels[sensorKey] || sensorKey);
+                        }
+                    });
+
+                    // Check optional but recommended sensors
+                    const recommendedSensors = [
+                        'grid_export_energy_sensor',
+                        'battery_charge_energy_sensor',
+                        'battery_discharge_energy_sensor',
+                        'battery_soc_sensor',
+                        'grid_power_sensor'
+                    ];
+
+                    recommendedSensors.forEach(sensorKey => {
+                        if (!config[sensorKey] || config[sensorKey].trim() === '') {
+                            missingSensors.push(sensorLabels[sensorKey] || sensorKey + ' (empfohlen)');
+                        }
+                    });
+
+                    // Show/hide warning
+                    const warningDiv = document.getElementById('configWarning');
+                    const missingList = document.getElementById('missingSensorsList');
+
+                    if (missingSensors.length > 0) {
+                        missingList.innerHTML = missingSensors.map(sensor => `<li>${sensor}</li>`).join('');
+                        warningDiv.classList.add('show');
+                    } else {
+                        warningDiv.classList.remove('show');
+                    }
+                } catch (error) {
+                    console.error('Error checking sensor configuration:', error);
+                }
+            }
+
             // Load on page load
             loadSensorValues();
+            checkSensorConfiguration();
 
             // Update last change timestamps every second
             setInterval(updateLastChangeTimestamps, 1000);
@@ -1406,6 +1565,22 @@ async def config_page():
                     </div>
 
                     <div class="form-group">
+                        <label for="pvPowerSensor">PV Power Sensor (W)</label>
+                        <select id="pvPowerSensor" name="pv_power_sensor">
+                            <option value="">-- Bitte wählen --</option>
+                        </select>
+                        <small>Power-Sensor für PV-Produktion (aktuelle PV-Leistung in Watt).</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="loadPowerSensor">Load Power Sensor (W)</label>
+                        <select id="loadPowerSensor" name="load_power_sensor">
+                            <option value="">-- Bitte wählen --</option>
+                        </select>
+                        <small>Power-Sensor für Hausverbrauch (aktuelle Verbrauchsleistung in Watt).</small>
+                    </div>
+
+                    <div class="form-group">
                         <label for="feedInTariff">Einspeisevergütung (€/kWh)</label>
                         <input type="number" id="feedInTariff" name="feed_in_tariff" step="0.001" min="0" value="0.08">
                         <small>Vergütung für eingespeisten Strom (Standard: 0.08 €/kWh)</small>
@@ -1473,17 +1648,50 @@ async def config_page():
                     const allSensorsData = await allSensorsResponse.json();
                     const electricityPriceSelect = document.getElementById('electricityPriceSensor');
                     const gridPowerSelect = document.getElementById('gridPowerSensor');
+                    const pvPowerSelect = document.getElementById('pvPowerSensor');
+                    const loadPowerSelect = document.getElementById('loadPowerSensor');
+
+                    console.log('Found elements:', {
+                        gridPowerSelect: !!gridPowerSelect,
+                        pvPowerSelect: !!pvPowerSelect,
+                        loadPowerSelect: !!loadPowerSelect,
+                        electricityPriceSelect: !!electricityPriceSelect
+                    });
+
+                    // Load current config FIRST (before populating dropdowns)
+                    const configResponse = await fetch('./api/config');
+                    const config = await configResponse.json();
+                    console.log('Loaded config:', {
+                        pv_power_sensor: config.pv_power_sensor,
+                        load_power_sensor: config.load_power_sensor,
+                        grid_power_sensor: config.grid_power_sensor
+                    });
 
                     // Load power sensors
                     const powerResponse = await fetch('./api/sensors/power');
                     const powerData = await powerResponse.json();
+                    console.log('Loaded power sensors:', powerData.sensors.length, 'sensors');
 
                     powerData.sensors.forEach(sensor => {
-                        const option = document.createElement('option');
-                        option.value = sensor.entity_id;
-                        option.textContent = `${sensor.name} (${sensor.entity_id})`;
-                        gridPowerSelect.appendChild(option);
+                        // Create separate options for each select to avoid cloning issues
+                        const gridOption = document.createElement('option');
+                        gridOption.value = sensor.entity_id;
+                        gridOption.textContent = `${sensor.name} (${sensor.entity_id})`;
+                        gridPowerSelect.appendChild(gridOption);
+
+                        const pvOption = document.createElement('option');
+                        pvOption.value = sensor.entity_id;
+                        pvOption.textContent = `${sensor.name} (${sensor.entity_id})`;
+                        pvPowerSelect.appendChild(pvOption);
+
+                        const loadOption = document.createElement('option');
+                        loadOption.value = sensor.entity_id;
+                        loadOption.textContent = `${sensor.name} (${sensor.entity_id})`;
+                        loadPowerSelect.appendChild(loadOption);
                     });
+
+                    console.log('After loading options - pvPowerSelect options:', Array.from(pvPowerSelect.options).map(o => ({value: o.value, text: o.textContent})));
+                    console.log('After loading options - loadPowerSelect options:', Array.from(loadPowerSelect.options).map(o => ({value: o.value, text: o.textContent})));
 
                     allSensorsData.sensors.forEach(sensor => {
                         const option = document.createElement('option');
@@ -1491,10 +1699,6 @@ async def config_page():
                         option.textContent = `${sensor.name} (${sensor.entity_id})`;
                         electricityPriceSelect.appendChild(option);
                     });
-
-                    // Load current config
-                    const configResponse = await fetch('./api/config');
-                    const config = await configResponse.json();
 
                     // Set API token (don't show full token for security)
                     if (config.ha_api_token) {
@@ -1539,9 +1743,87 @@ async def config_page():
                     if (config.electricity_price_sensor) {
                         electricityPriceSelect.value = config.electricity_price_sensor;
                     }
+                    // Set power sensor values AFTER options are loaded
                     if (config.grid_power_sensor && gridPowerSelect) {
+                        // Check if option exists, if not, add it
+                        const gridOptionExists = Array.from(gridPowerSelect.options).some(opt => opt.value === config.grid_power_sensor);
+                        console.log('Grid power option exists:', gridOptionExists, 'for value:', config.grid_power_sensor);
+                        if (!gridOptionExists) {
+                            const option = document.createElement('option');
+                            option.value = config.grid_power_sensor;
+                            option.textContent = config.grid_power_sensor;
+                            gridPowerSelect.appendChild(option);
+                            console.log('Added grid power option:', config.grid_power_sensor);
+                        }
                         gridPowerSelect.value = config.grid_power_sensor;
+                        console.log('Set grid_power_sensor to:', config.grid_power_sensor, 'Current value:', gridPowerSelect.value);
+                    } else {
+                        console.log('Grid power select not found or no value:', {gridPowerSelect: !!gridPowerSelect, value: config.grid_power_sensor});
                     }
+
+                    // Set power sensor values AFTER all options are loaded
+                    // Use setTimeout to ensure DOM is fully updated
+                    setTimeout(() => {
+                        if (config.pv_power_sensor && pvPowerSelect) {
+                            // Check if option exists, if not, add it
+                            const pvOptionExists = Array.from(pvPowerSelect.options).some(opt => opt.value === config.pv_power_sensor);
+                            console.log('PV power option exists:', pvOptionExists, 'for value:', config.pv_power_sensor);
+                            console.log('Available PV options:', Array.from(pvPowerSelect.options).map(o => ({value: o.value, text: o.textContent})));
+                            if (!pvOptionExists) {
+                                const option = document.createElement('option');
+                                option.value = config.pv_power_sensor;
+                                option.textContent = config.pv_power_sensor;
+                                pvPowerSelect.appendChild(option);
+                                console.log('Added PV power option:', config.pv_power_sensor);
+                            }
+                            // Force set the value
+                            pvPowerSelect.value = config.pv_power_sensor;
+                            // Verify it was set
+                            if (pvPowerSelect.value !== config.pv_power_sensor) {
+                                console.error('Failed to set pv_power_sensor! Expected:', config.pv_power_sensor, 'Got:', pvPowerSelect.value);
+                                // Try setting by selectedIndex
+                                const optionIndex = Array.from(pvPowerSelect.options).findIndex(opt => opt.value === config.pv_power_sensor);
+                                if (optionIndex >= 0) {
+                                    pvPowerSelect.selectedIndex = optionIndex;
+                                    console.log('Set pv_power_sensor by index:', optionIndex);
+                                }
+                            } else {
+                                console.log('Successfully set pv_power_sensor to:', config.pv_power_sensor, 'Selected index:', pvPowerSelect.selectedIndex);
+                            }
+                        } else {
+                            console.log('PV power select not found or no value:', {pvPowerSelect: !!pvPowerSelect, value: config.pv_power_sensor});
+                        }
+
+                        if (config.load_power_sensor && loadPowerSelect) {
+                            // Check if option exists, if not, add it
+                            const loadOptionExists = Array.from(loadPowerSelect.options).some(opt => opt.value === config.load_power_sensor);
+                            console.log('Load power option exists:', loadOptionExists, 'for value:', config.load_power_sensor);
+                            console.log('Available Load options:', Array.from(loadPowerSelect.options).map(o => ({value: o.value, text: o.textContent})));
+                            if (!loadOptionExists) {
+                                const option = document.createElement('option');
+                                option.value = config.load_power_sensor;
+                                option.textContent = config.load_power_sensor;
+                                loadPowerSelect.appendChild(option);
+                                console.log('Added Load power option:', config.load_power_sensor);
+                            }
+                            // Force set the value
+                            loadPowerSelect.value = config.load_power_sensor;
+                            // Verify it was set
+                            if (loadPowerSelect.value !== config.load_power_sensor) {
+                                console.error('Failed to set load_power_sensor! Expected:', config.load_power_sensor, 'Got:', loadPowerSelect.value);
+                                // Try setting by selectedIndex
+                                const optionIndex = Array.from(loadPowerSelect.options).findIndex(opt => opt.value === config.load_power_sensor);
+                                if (optionIndex >= 0) {
+                                    loadPowerSelect.selectedIndex = optionIndex;
+                                    console.log('Set load_power_sensor by index:', optionIndex);
+                                }
+                            } else {
+                                console.log('Successfully set load_power_sensor to:', config.load_power_sensor, 'Selected index:', loadPowerSelect.selectedIndex);
+                            }
+                        } else {
+                            console.log('Load power select not found or no value:', {loadPowerSelect: !!loadPowerSelect, value: config.load_power_sensor});
+                        }
+                    }, 100);
                     if (config.feed_in_tariff !== undefined) {
                         const feedInTariffInput = document.getElementById('feedInTariff');
                         if (feedInTariffInput) {
@@ -1653,6 +1935,8 @@ async def config_page():
                     battery_soc_sensor: document.getElementById('batterySOCSensor').value,
                     electricity_price_sensor: document.getElementById('electricityPriceSensor').value,
                     grid_power_sensor: document.getElementById('gridPowerSensor').value,
+                    pv_power_sensor: document.getElementById('pvPowerSensor') ? document.getElementById('pvPowerSensor').value : '',
+                    load_power_sensor: document.getElementById('loadPowerSensor') ? document.getElementById('loadPowerSensor').value : '',
                     feed_in_tariff: parseFloat(document.getElementById('feedInTariff').value) || 0.08,
                     battery_strategy_type: document.getElementById('batteryStrategyType') ? document.getElementById('batteryStrategyType').value : 'threshold',
                     price_threshold: parseFloat(document.getElementById('priceThreshold') ? document.getElementById('priceThreshold').value : '0.20'),
@@ -2076,7 +2360,67 @@ async def energy_costs_page():
                 font-size: 16px;
                 line-height: 1.6;
             }
+            .costs-grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+                gap: 20px;
+                margin-bottom: 30px;
+            }
+            .cost-card {
+                background: #f5f5f5;
+                padding: 20px;
+                border-radius: 8px;
+                border-left: 4px solid #03a9f4;
+            }
+            .cost-card h3 {
+                color: #666;
+                font-size: 14px;
+                text-transform: uppercase;
+                margin-bottom: 10px;
+            }
+            .cost-value {
+                font-size: 32px;
+                font-weight: bold;
+                color: #03a9f4;
+                margin-bottom: 10px;
+            }
+            .cost-details {
+                font-size: 12px;
+                color: #666;
+                line-height: 1.8;
+            }
+            .chart-container {
+                background: white;
+                padding: 25px;
+                border-radius: 12px;
+                box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+                margin-top: 30px;
+            }
+            .chart-container h3 {
+                color: #333;
+                margin-bottom: 20px;
+                font-size: 18px;
+            }
+            .chart-wrapper {
+                position: relative;
+                height: 400px;
+                width: 100%;
+            }
+            .chart-controls {
+                margin-bottom: 15px;
+                display: flex;
+                gap: 10px;
+                align-items: center;
+            }
+            .chart-controls select {
+                padding: 8px 12px;
+                border: 1px solid #ddd;
+                border-radius: 4px;
+                font-size: 14px;
+                cursor: pointer;
+            }
         </style>
+        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     </head>
     <body>
         <div class="container">
@@ -2125,10 +2469,38 @@ async def energy_costs_page():
                         </div>
                     </div>
                 </div>
+
+                <div class="chart-container">
+                    <h3>Kostenverlauf</h3>
+                    <div class="chart-controls" style="display: flex; gap: 15px; align-items: center; margin-bottom: 15px; flex-wrap: wrap;">
+                        <div style="display: flex; gap: 10px; align-items: center;">
+                            <label for="viewMode">Ansicht:</label>
+                            <select id="viewMode" onchange="switchViewMode()" style="padding: 5px 10px; border-radius: 4px; border: 1px solid #ddd;">
+                                <option value="today">Heute (stündlich)</option>
+                                <option value="days" selected>Tage</option>
+                            </select>
+                        </div>
+                        <div id="daysControl" style="display: flex; gap: 10px; align-items: center;">
+                            <label for="daysSelect">Zeitraum:</label>
+                            <select id="daysSelect" onchange="loadDailyCostsChart()" style="padding: 5px 10px; border-radius: 4px; border: 1px solid #ddd;">
+                                <option value="7">Letzte 7 Tage</option>
+                                <option value="30" selected>Letzte 30 Tage</option>
+                                <option value="90">Letzte 90 Tage</option>
+                            </select>
+                        </div>
+                        <button onclick="refreshChart()" style="padding: 8px 16px; background-color: #03a9f4; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px;">
+                            🔄 Aktualisieren
+                        </button>
+                    </div>
+                    <div class="chart-wrapper">
+                        <canvas id="dailyCostsChart"></canvas>
+                    </div>
+                </div>
             </div>
         </div>
 
         <script>
+            let dailyCostsChart = null;
             async function loadCosts() {
                 try {
                     const response = await fetch('./api/energy-costs/current');
@@ -2159,9 +2531,294 @@ async def energy_costs_page():
                 }
             }
 
+            let currentViewMode = 'days'; // 'today' or 'days'
+
+            function switchViewMode() {
+                const viewModeSelect = document.getElementById('viewMode');
+                currentViewMode = viewModeSelect.value;
+                const daysControl = document.getElementById('daysControl');
+
+                if (currentViewMode === 'today') {
+                    daysControl.style.display = 'none';
+                } else {
+                    daysControl.style.display = 'flex';
+                }
+
+                loadChart();
+            }
+
+            function refreshChart() {
+                loadChart();
+            }
+
+            async function loadChart() {
+                if (currentViewMode === 'today') {
+                    await loadHourlyCostsChart();
+                } else {
+                    await loadDailyCostsChart();
+                }
+            }
+
+            async function loadHourlyCostsChart() {
+                try {
+                    const response = await fetch(`./api/energy-costs/hourly-today`);
+                    const result = await response.json();
+
+                    if (!result.data || result.data.length === 0) {
+                        console.log('No hourly data available for chart');
+                        return;
+                    }
+
+                    // Format timestamps for display (HH:MM)
+                    const labels = result.data.map(item => {
+                        const date = new Date(item.timestamp);
+                        return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+                    });
+
+                    const gridCosts = result.data.map(item => item.grid_cost_eur || 0);
+                    const houseCosts = result.data.map(item => item.house_cost_eur !== null ? item.house_cost_eur : null);
+                    const houseCostsWithPV = result.data.map(item => item.house_cost_with_pv_eur !== null ? item.house_cost_with_pv_eur : null);
+
+                    const ctx = document.getElementById('dailyCostsChart').getContext('2d');
+
+                    // Destroy existing chart if it exists
+                    if (dailyCostsChart) {
+                        dailyCostsChart.destroy();
+                    }
+
+                    // Create datasets - always show all three if data is available
+                    const datasets = [
+                        {
+                            label: 'Grid-Kosten (tatsächlich)',
+                            data: gridCosts,
+                            borderColor: '#03a9f4',
+                            backgroundColor: 'rgba(3, 169, 244, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            pointRadius: 2,
+                            pointHoverRadius: 4
+                        }
+                    ];
+
+                    // Add house costs datasets if any data is available
+                    if (houseCosts.some(cost => cost !== null && cost !== 0)) {
+                        datasets.push({
+                            label: 'Haus-Kosten',
+                            data: houseCosts,
+                            borderColor: '#f44336',
+                            backgroundColor: 'rgba(244, 67, 54, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            pointRadius: 2,
+                            pointHoverRadius: 4
+                        });
+                    }
+
+                    if (houseCostsWithPV.some(cost => cost !== null && cost !== 0)) {
+                        datasets.push({
+                            label: 'Haus-Kosten mit PV',
+                            data: houseCostsWithPV,
+                            borderColor: '#4caf50',
+                            backgroundColor: 'rgba(76, 175, 80, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            pointRadius: 2,
+                            pointHoverRadius: 4
+                        });
+                    }
+
+                    dailyCostsChart = new Chart(ctx, {
+                        type: 'line',
+                        data: {
+                            labels: labels,
+                            datasets: datasets
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            plugins: {
+                                legend: {
+                                    display: true,
+                                    position: 'top'
+                                },
+                                tooltip: {
+                                    mode: 'index',
+                                    intersect: false,
+                                    callbacks: {
+                                        label: function(context) {
+                                            let label = context.dataset.label || '';
+                                            if (label) {
+                                                label += ': ';
+                                            }
+                                            if (context.parsed.y !== null) {
+                                                label += context.parsed.y.toFixed(2) + ' €';
+                                            } else {
+                                                label += 'N/A';
+                                            }
+                                            return label;
+                                        }
+                                    }
+                                }
+                            },
+                            scales: {
+                                y: {
+                                    beginAtZero: true,
+                                    title: {
+                                        display: true,
+                                        text: 'Kosten (€)'
+                                    },
+                                    ticks: {
+                                        callback: function(value) {
+                                            return value.toFixed(2) + ' €';
+                                        }
+                                    }
+                                },
+                                x: {
+                                    title: {
+                                        display: true,
+                                        text: 'Uhrzeit'
+                                    }
+                                }
+                            }
+                        }
+                    });
+                } catch (error) {
+                    console.error('Error loading hourly costs chart:', error);
+                }
+            }
+
+            async function loadDailyCostsChart() {
+                try {
+                    const daysSelect = document.getElementById('daysSelect');
+                    const days = parseInt(daysSelect.value) || 30;
+
+                    const response = await fetch(`./api/energy-costs/daily-history?days=${days}`);
+                    const result = await response.json();
+
+                    if (!result.data || result.data.length === 0) {
+                        console.log('No data available for chart');
+                        return;
+                    }
+
+                    const dates = result.data.map(item => item.date);
+                    const gridCosts = result.data.map(item => item.grid_cost_eur || 0);
+                    const houseCosts = result.data.map(item => item.house_cost_eur !== null ? item.house_cost_eur : null);
+                    const houseCostsWithPV = result.data.map(item => item.house_cost_with_pv_eur !== null ? item.house_cost_with_pv_eur : null);
+
+                    const ctx = document.getElementById('dailyCostsChart').getContext('2d');
+
+                    // Destroy existing chart if it exists
+                    if (dailyCostsChart) {
+                        dailyCostsChart.destroy();
+                    }
+
+                    // Create datasets - always show all three if data is available
+                    const datasets = [
+                        {
+                            label: 'Grid-Kosten (tatsächlich)',
+                            data: gridCosts,
+                            borderColor: '#03a9f4',
+                            backgroundColor: 'rgba(3, 169, 244, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            pointRadius: 3,
+                            pointHoverRadius: 5
+                        }
+                    ];
+
+                    // Add house costs datasets if any data is available
+                    if (houseCosts.some(cost => cost !== null && cost !== 0)) {
+                        datasets.push({
+                            label: 'Haus-Kosten',
+                            data: houseCosts,
+                            borderColor: '#f44336',
+                            backgroundColor: 'rgba(244, 67, 54, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            pointRadius: 3,
+                            pointHoverRadius: 5
+                        });
+                    }
+
+                    if (houseCostsWithPV.some(cost => cost !== null && cost !== 0)) {
+                        datasets.push({
+                            label: 'Haus-Kosten mit PV',
+                            data: houseCostsWithPV,
+                            borderColor: '#4caf50',
+                            backgroundColor: 'rgba(76, 175, 80, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            pointRadius: 3,
+                            pointHoverRadius: 5
+                        });
+                    }
+
+                    dailyCostsChart = new Chart(ctx, {
+                        type: 'line',
+                        data: {
+                            labels: dates,
+                            datasets: datasets
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            plugins: {
+                                legend: {
+                                    display: true,
+                                    position: 'top'
+                                },
+                                tooltip: {
+                                    mode: 'index',
+                                    intersect: false,
+                                    callbacks: {
+                                        label: function(context) {
+                                            let label = context.dataset.label || '';
+                                            if (label) {
+                                                label += ': ';
+                                            }
+                                            if (context.parsed.y !== null) {
+                                                label += context.parsed.y.toFixed(2) + ' €';
+                                            } else {
+                                                label += 'N/A';
+                                            }
+                                            return label;
+                                        }
+                                    }
+                                }
+                            },
+                            scales: {
+                                y: {
+                                    beginAtZero: true,
+                                    title: {
+                                        display: true,
+                                        text: 'Kosten (€)'
+                                    },
+                                    ticks: {
+                                        callback: function(value) {
+                                            return value.toFixed(2) + ' €';
+                                        }
+                                    }
+                                },
+                                x: {
+                                    title: {
+                                        display: true,
+                                        text: 'Datum'
+                                    }
+                                }
+                            }
+                        }
+                    });
+                } catch (error) {
+                    console.error('Error loading daily costs chart:', error);
+                }
+            }
+
             // Load costs on page load and refresh every 60 seconds
             loadCosts();
+            loadChart();
             setInterval(loadCosts, 60000);
+            // Refresh chart every 30 seconds
+            setInterval(loadChart, 30000);
         </script>
     </body>
     </html>
@@ -2218,6 +2875,50 @@ async def get_cost_history(start_date: str = None, end_date: str = None):
         return result
     except Exception as e:
         print(f"Error getting cost history: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/energy-costs/daily-history")
+async def get_daily_cost_history(days: int = 30):
+    """Get daily costs history for the last N days"""
+    try:
+        from cost_calculation import get_daily_costs_history
+
+        if days < 1 or days > 365:
+            days = 30
+
+        result = get_daily_costs_history(days)
+        return {
+            "days": days,
+            "data": result
+        }
+    except Exception as e:
+        print(f"Error getting daily cost history: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/energy-costs/hourly-today")
+async def get_hourly_costs_today():
+    """Get hourly cumulative costs for today"""
+    try:
+        from cost_calculation import get_hourly_costs_today
+
+        result = get_hourly_costs_today()
+        return {
+            "data": result
+        }
+    except Exception as e:
+        print(f"Error getting hourly costs for today: {e}")
         import traceback
         traceback.print_exc()
         return JSONResponse(

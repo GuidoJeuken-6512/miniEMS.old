@@ -310,6 +310,24 @@ def migration_2_0_0_add_energy_costs_table(cursor: sqlite3.Cursor):
 
     print("  - Created energy_costs table")
     print("  - Created index on energy_costs.timestamp")
+
+    # Create house_consumption_costs table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS house_consumption_costs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME NOT NULL,
+            hypothetical_cost_eur REAL,
+            actual_cost_eur REAL
+        )
+    """)
+
+    # Create index on timestamp for efficient queries
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_house_costs_timestamp ON house_consumption_costs(timestamp)
+    """)
+
+    print("  - Created house_consumption_costs table")
+    print("  - Created index on house_consumption_costs.timestamp")
     print("  - Migration 2.0.0 completed successfully")
 
 

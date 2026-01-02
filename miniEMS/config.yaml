@@ -30,6 +30,8 @@ options:
   battery_soc_sensor: ""
   electricity_price_sensor: ""
   grid_power_sensor: ""
+  pv_power_sensor: ""
+  load_power_sensor: ""
   feed_in_tariff: 0.08
   ha_api_token: ""
   battery_strategy_type: "threshold"
@@ -57,6 +59,8 @@ schema:
   battery_soc_sensor: "str?"
   electricity_price_sensor: "str?"
   grid_power_sensor: "str?"
+  pv_power_sensor: "str?"
+  load_power_sensor: "str?"
   feed_in_tariff: "float?"
   ha_api_token: "str?"
   battery_strategy_type: "str?"

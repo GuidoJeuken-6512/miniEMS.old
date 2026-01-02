@@ -49,6 +49,8 @@ class SensorConfig(BaseModel):
     battery_soc_sensor: str = ""
     electricity_price_sensor: str = ""
     grid_power_sensor: str = ""  # Grid power sensor (W) - can be negative (export) or positive (import)
+    pv_power_sensor: str = ""  # PV power sensor (W) - current PV production power
+    load_power_sensor: str = ""  # Load/House power sensor (W) - current house consumption power
     feed_in_tariff: float = DEFAULT_FEED_IN_TARIFF  # €/kWh - Feed-in tariff for grid export
     battery_strategy_type: str = DEFAULT_BATTERY_STRATEGY_TYPE  # "threshold" or "schedule"
     price_threshold: float = DEFAULT_PRICE_THRESHOLD  # €/kWh
@@ -98,6 +100,8 @@ def save_config(config: SensorConfig) -> bool:
             "battery_soc_sensor": config.battery_soc_sensor,
             "electricity_price_sensor": config.electricity_price_sensor,
             "grid_power_sensor": config.grid_power_sensor,
+            "pv_power_sensor": config.pv_power_sensor,
+            "load_power_sensor": config.load_power_sensor,
             "feed_in_tariff": config.feed_in_tariff,
             "battery_strategy_type": config.battery_strategy_type,
             "price_threshold": config.price_threshold,
@@ -122,6 +126,8 @@ def save_config(config: SensorConfig) -> bool:
             pass
 
         print(f"Configuration saved successfully to {config_file}")
+        print(f"Saved pv_power_sensor: {config.pv_power_sensor}")
+        print(f"Saved load_power_sensor: {config.load_power_sensor}")
         return True
     except Exception as e:
         print(f"Error saving config: {e}")
@@ -186,6 +192,9 @@ def load_config() -> SensorConfig:
                 battery_soc = file_config.get("battery_soc_sensor", "")
                 electricity_price = file_config.get("electricity_price_sensor", "")
                 grid_power = file_config.get("grid_power_sensor", "")
+                pv_power = file_config.get("pv_power_sensor", "")
+                load_power = file_config.get("load_power_sensor", "")
+                print(f"Loaded from file - pv_power: {pv_power}, load_power: {load_power}, grid_power: {grid_power}")
                 feed_in_tariff = float(file_config.get("feed_in_tariff", DEFAULT_FEED_IN_TARIFF))
                 battery_strategy_type = file_config.get("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE)
                 price_threshold = float(file_config.get("price_threshold", DEFAULT_PRICE_THRESHOLD))
@@ -220,6 +229,8 @@ def load_config() -> SensorConfig:
     bashio_battery_soc = get_bashio_config("battery_soc_sensor", "")
     bashio_electricity_price = get_bashio_config("electricity_price_sensor", "")
     bashio_grid_power = get_bashio_config("grid_power_sensor", "")
+    bashio_pv_power = get_bashio_config("pv_power_sensor", "")
+    bashio_load_power = get_bashio_config("load_power_sensor", "")
     bashio_feed_in_tariff = get_bashio_config("feed_in_tariff", str(DEFAULT_FEED_IN_TARIFF))
     bashio_battery_strategy_type = get_bashio_config("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE)
     bashio_price_threshold = get_bashio_config("price_threshold", str(DEFAULT_PRICE_THRESHOLD))
@@ -259,6 +270,15 @@ def load_config() -> SensorConfig:
         electricity_price = bashio_electricity_price
     if not grid_power and bashio_grid_power:
         grid_power = bashio_grid_power
+        print(f"Using bashio grid_power: {grid_power}")
+    if not pv_power and bashio_pv_power:
+        pv_power = bashio_pv_power
+        print(f"Using bashio pv_power: {pv_power}")
+    if not load_power and bashio_load_power:
+        load_power = bashio_load_power
+        print(f"Using bashio load_power: {load_power}")
+
+    print(f"Final values - pv_power: {pv_power}, load_power: {load_power}, grid_power: {grid_power}")
     if bashio_feed_in_tariff:
         try:
             feed_in_tariff = float(bashio_feed_in_tariff)
@@ -299,7 +319,8 @@ def load_config() -> SensorConfig:
                 old_config = json.load(f)
 
             # Check if old fields exist
-            old_fields = ["pv_power_string1", "pv_power_string2", "pv_power_string3", "pv_power_sensor", "battery_power_sensor", "grid_energy_sensor"]
+            # Note: pv_power_sensor is now a valid field, only old multi-string variants are removed
+            old_fields = ["pv_power_string1", "pv_power_string2", "pv_power_string3", "battery_power_sensor", "grid_energy_sensor"]
             has_old_fields = any(field in old_config for field in old_fields)
 
             if has_old_fields:
@@ -334,7 +355,7 @@ def load_config() -> SensorConfig:
         inverter_verluste_energy_daily = True
 
     # If we loaded values from bashio but file doesn't exist, save them to file
-    if not os.path.exists(config_file) and (ha_api_token or grid_import_energy or grid_export_energy or pv_energy or battery_charge_energy or battery_discharge_energy or house_energy or inverter_verluste_energy or battery_soc or electricity_price or grid_power):
+    if not os.path.exists(config_file) and (ha_api_token or grid_import_energy or grid_export_energy or pv_energy or battery_charge_energy or battery_discharge_energy or house_energy or inverter_verluste_energy or battery_soc or electricity_price or grid_power or pv_power or load_power):
         print("Config file not found, but bashio has values. Saving to file...")
         config = SensorConfig(
             ha_api_token=ha_api_token,
@@ -355,6 +376,8 @@ def load_config() -> SensorConfig:
             battery_soc_sensor=battery_soc,
             electricity_price_sensor=electricity_price,
             grid_power_sensor=grid_power,
+            pv_power_sensor=pv_power,
+            load_power_sensor=load_power,
             feed_in_tariff=feed_in_tariff,
             battery_strategy_type=battery_strategy_type,
             price_threshold=price_threshold,
