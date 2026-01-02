@@ -39,25 +39,44 @@ def init_database():
 def save_energy_reading(grid_import_energy_kwh: Optional[float], grid_export_energy_kwh: Optional[float],
                          battery_charge_energy_kwh: Optional[float], battery_discharge_energy_kwh: Optional[float],
                          pv_energy_kwh: Optional[float], house_energy_kwh: Optional[float],
-                         electricity_price: Optional[float], battery_soc: Optional[float]):
+                         inverter_verluste_energy_kwh: Optional[float],
+                         electricity_price: Optional[float], battery_soc: Optional[float],
+                         grid_power_w: Optional[float] = None):
     """Save current energy reading to database (kWh, cumulative values)"""
     try:
         db_path = DB_PATH
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT INTO energy_readings (timestamp, grid_import_energy_kwh, grid_export_energy_kwh,
-                                        battery_charge_energy_kwh, battery_discharge_energy_kwh,
-                                        pv_energy_kwh, house_energy_kwh, electricity_price, battery_soc)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (datetime.datetime.now().isoformat(), grid_import_energy_kwh, grid_export_energy_kwh,
-              battery_charge_energy_kwh, battery_discharge_energy_kwh, pv_energy_kwh, house_energy_kwh,
-              electricity_price, battery_soc))
+        # Check if grid_power_w column exists
+        cursor.execute("PRAGMA table_info(energy_readings)")
+        columns = [col[1] for col in cursor.fetchall()]
+        has_grid_power = 'grid_power_w' in columns
+
+        if has_grid_power:
+            cursor.execute("""
+                INSERT INTO energy_readings (timestamp, grid_import_energy_kwh, grid_export_energy_kwh,
+                                            battery_charge_energy_kwh, battery_discharge_energy_kwh,
+                                            pv_energy_kwh, house_energy_kwh, inverter_verluste_energy_kwh,
+                                            electricity_price, battery_soc, grid_power_w)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (datetime.datetime.now().isoformat(), grid_import_energy_kwh, grid_export_energy_kwh,
+                  battery_charge_energy_kwh, battery_discharge_energy_kwh, pv_energy_kwh, house_energy_kwh,
+                  inverter_verluste_energy_kwh, electricity_price, battery_soc, grid_power_w))
+        else:
+            cursor.execute("""
+                INSERT INTO energy_readings (timestamp, grid_import_energy_kwh, grid_export_energy_kwh,
+                                            battery_charge_energy_kwh, battery_discharge_energy_kwh,
+                                            pv_energy_kwh, house_energy_kwh, inverter_verluste_energy_kwh,
+                                            electricity_price, battery_soc)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (datetime.datetime.now().isoformat(), grid_import_energy_kwh, grid_export_energy_kwh,
+                  battery_charge_energy_kwh, battery_discharge_energy_kwh, pv_energy_kwh, house_energy_kwh,
+                  inverter_verluste_energy_kwh, electricity_price, battery_soc))
 
         conn.commit()
         conn.close()
-        print(f"Saved energy reading: grid_import={grid_import_energy_kwh}, grid_export={grid_export_energy_kwh}, pv={pv_energy_kwh}, battery_charge={battery_charge_energy_kwh}, battery_discharge={battery_discharge_energy_kwh}, house={house_energy_kwh}, price={electricity_price}, soc={battery_soc}")
+        print(f"Saved energy reading: grid_import={grid_import_energy_kwh}, grid_export={grid_export_energy_kwh}, pv={pv_energy_kwh}, battery_charge={battery_charge_energy_kwh}, battery_discharge={battery_discharge_energy_kwh}, house={house_energy_kwh}, inverter_verluste={inverter_verluste_energy_kwh}, price={electricity_price}, soc={battery_soc}, grid_power={grid_power_w}")
         return True
     except Exception as e:
         print(f"Error saving energy reading: {e}")
@@ -169,10 +188,10 @@ def calculate_daily_energy_flow(date: str, config=None) -> Dict:
         # Get sensor types: use config if available, otherwise auto-detect
         from utils import get_sensor_type
         from config import load_config
-        
+
         if config is None:
             config = load_config()
-        
+
         grid_import_sensor_type = get_sensor_type(
             config.grid_import_energy_sensor_daily,
             config.grid_import_energy_sensor,
@@ -209,7 +228,7 @@ def calculate_daily_energy_flow(date: str, config=None) -> Dict:
             readings,
             "house_energy_kwh"
         )
-        
+
         print(f"calculate_daily_energy_flow: Sensor types - Grid Import: {grid_import_sensor_type}, Grid Export: {grid_export_sensor_type}, PV: {pv_sensor_type}, Battery Charge: {battery_charge_sensor_type}, Battery Discharge: {battery_discharge_sensor_type}, House: {house_sensor_type}")
 
         # Get first and last reading of the day
@@ -379,31 +398,19 @@ def cleanup_old_data(retention_days: int) -> Dict:
         """, (cutoff_iso,))
         deleted_readings = cursor.rowcount
 
-        # Delete old cost_calculations
-        cursor.execute("""
-            SELECT COUNT(*) FROM cost_calculations
-            WHERE timestamp < ?
-        """, (cutoff_iso,))
-        count_calculations_before = cursor.fetchone()[0]
-
-        cursor.execute("""
-            DELETE FROM cost_calculations
-            WHERE timestamp < ?
-        """, (cutoff_iso,))
-        deleted_calculations = cursor.rowcount
+        # cost_calculations table removed - no longer needed
 
         conn.commit()
         conn.close()
 
-        print(f"Housekeeping: Deleted {deleted_readings} energy readings and {deleted_calculations} cost calculations older than {retention_days} days")
+        print(f"Housekeeping: Deleted {deleted_readings} energy readings older than {retention_days} days")
 
         return {
             "success": True,
             "retention_days": retention_days,
             "cutoff_date": cutoff_iso,
             "deleted_energy_readings": deleted_readings,
-            "deleted_cost_calculations": deleted_calculations,
-            "total_deleted": deleted_readings + deleted_calculations
+            "total_deleted": deleted_readings
         }
     except Exception as e:
         print(f"Error in cleanup_old_data: {e}")

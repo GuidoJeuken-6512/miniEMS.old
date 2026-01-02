@@ -5,7 +5,7 @@ All application-wide constants are defined here
 """
 
 # Application Version (must match config.yaml)
-VERSION = "1.8.1"
+VERSION = "2.0.0"
 
 # File Paths
 DATA_DIR = "/data"
@@ -17,10 +17,12 @@ LOG_FILE_PATH = "/data/miniems.log"
 INGRESS_PORT = 8099
 
 # Default Configuration Values
-DEFAULT_UPDATE_INTERVAL = 60  # seconds
+DEFAULT_UPDATE_INTERVAL = 30  # seconds - for energy sensors
+DEFAULT_COST_CALCULATION_INTERVAL = 9  # seconds - for power and price sensors (cost calculation)
 DEFAULT_DATA_RETENTION_DAYS = 365  # days
 DEFAULT_PRICE_THRESHOLD = 0.20  # €/kWh
 DEFAULT_BATTERY_STRATEGY_TYPE = "threshold"  # "threshold" or "schedule"
+DEFAULT_FEED_IN_TARIFF = 0.08  # €/kWh - Default Einspeisevergütung
 
 # Time Constants (in seconds)
 SECONDS_PER_MINUTE = 60

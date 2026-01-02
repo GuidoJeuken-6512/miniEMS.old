@@ -1,156 +1,231 @@
 #!/usr/bin/env python3
 """
 Cost calculation logic for miniEMS
+Calculates energy costs based on power sensors for precise dynamic pricing
 """
 
 import datetime
-from typing import Dict, List
-from database import get_energy_readings
-from config import SensorConfig
-from utils import should_charge_battery, detect_sensor_type, calculate_energy_difference
+import sqlite3
+from typing import Dict, Optional
+from const import DB_PATH
 
 
-def calculate_energy_costs(start_date: str, end_date: str, scenario: str, config: SensorConfig) -> Dict:
+# Store previous reading for delta calculation
+_prev_reading = None
+
+
+def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed_in_tariff: float, update_interval: int) -> Optional[Dict]:
     """
-    Calculate energy costs for given period and scenario - USING ENERGY SENSORS
+    Calculate cost increment for current update interval based on power sensor
 
-    This function supports both:
-    - Cumulative (total) sensors: Values continuously increase
-    - Daily reset sensors: Values reset to 0 at day boundary
+    Args:
+        grid_power_w: Current grid power in Watts (positive = import, negative = export)
+        electricity_price: Current electricity price (€/kWh or Cent/kWh)
+        feed_in_tariff: Feed-in tariff for export (€/kWh)
+        update_interval: Update interval in seconds
 
-    Automatically detects sensor type and handles accordingly.
+    Returns:
+        Dict with cost increment details or None on error
     """
-    readings = get_energy_readings(start_date, end_date)
+    global _prev_reading
 
-    print(f"Cost calculation: Found {len(readings)} readings for period {start_date} to {end_date}")
+    try:
+        # Convert price to €/kWh if needed
+        price_eur = electricity_price
+        if price_eur > 1.0:  # Likely in Cent
+            price_eur = price_eur / 100.0
 
-    if not readings or len(readings) < 2:
-        print(f"Cost calculation: Not enough readings ({len(readings) if readings else 0}), returning zero costs")
-        return {
-            "cost_with_strategy": 0.0,
-            "cost_without_strategy": 0.0,
-            "savings": 0.0,
-            "data_points": []
+        # Get current timestamp
+        current_timestamp = datetime.datetime.now().isoformat()
+
+        # Calculate time difference
+        if _prev_reading is None:
+            # First reading: use update_interval
+            time_diff_seconds = update_interval
+            prev_timestamp = current_timestamp
+        else:
+            # Calculate actual time difference
+            try:
+                prev_timestamp = _prev_reading.get("timestamp")
+                prev_dt = datetime.datetime.fromisoformat(prev_timestamp.replace('Z', '+00:00'))
+                curr_dt = datetime.datetime.fromisoformat(current_timestamp.replace('Z', '+00:00'))
+                time_diff_seconds = (curr_dt - prev_dt).total_seconds()
+                # Use update_interval as fallback if time diff is unreasonable
+                if time_diff_seconds <= 0 or time_diff_seconds > update_interval * 2:
+                    time_diff_seconds = update_interval
+            except Exception:
+                time_diff_seconds = update_interval
+
+        time_diff_hours = time_diff_seconds / 3600.0
+
+        # Calculate energy in kWh
+        # grid_power > 0 = Import, grid_power < 0 = Export
+        grid_import_w = max(0, grid_power_w)
+        grid_export_w = max(0, -grid_power_w)
+
+        grid_import_kwh = (grid_import_w / 1000.0) * time_diff_hours
+        grid_export_kwh = (grid_export_w / 1000.0) * time_diff_hours
+
+        # Calculate costs
+        cost_import_eur = grid_import_kwh * price_eur
+        revenue_export_eur = grid_export_kwh * feed_in_tariff
+        net_cost_eur = cost_import_eur - revenue_export_eur
+
+        # Save to database
+        result = save_cost_reading(
+            current_timestamp,
+            grid_import_kwh,
+            grid_export_kwh,
+            cost_import_eur,
+            revenue_export_eur,
+            net_cost_eur,
+            price_eur,
+            feed_in_tariff
+        )
+
+        # Update previous reading
+        _prev_reading = {
+            "timestamp": current_timestamp,
+            "grid_power_w": grid_power_w
         }
 
-    # Get sensor types: use config if available, otherwise auto-detect
-    from utils import get_sensor_type
-    
-    grid_import_sensor_type = get_sensor_type(
-        config.grid_import_energy_sensor_daily,
-        config.grid_import_energy_sensor,
-        readings,
-        "grid_import_energy_kwh"
-    )
-    grid_export_sensor_type = get_sensor_type(
-        config.grid_export_energy_sensor_daily,
-        config.grid_export_energy_sensor,
-        readings,
-        "grid_export_energy_kwh"
-    )
-    battery_charge_sensor_type = get_sensor_type(
-        config.battery_charge_energy_sensor_daily,
-        config.battery_charge_energy_sensor,
-        readings,
-        "battery_charge_energy_kwh"
-    )
-    battery_discharge_sensor_type = get_sensor_type(
-        config.battery_discharge_energy_sensor_daily,
-        config.battery_discharge_energy_sensor,
-        readings,
-        "battery_discharge_energy_kwh"
-    )
+        return result
 
-    print(f"Cost calculation sensor types - Grid Import: {grid_import_sensor_type}, Grid Export: {grid_export_sensor_type}, Battery Charge: {battery_charge_sensor_type}, Battery Discharge: {battery_discharge_sensor_type}")
+    except Exception as e:
+        print(f"Error in calculate_cost_increment: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
 
-    cost_with = 0.0
-    cost_without = 0.0
-    data_points = []
 
-    prev_reading = None
+def save_cost_reading(timestamp: str, grid_import_kwh: float, grid_export_kwh: float,
+                     cost_import_eur: float, revenue_export_eur: float, net_cost_eur: float,
+                     electricity_price_eur_per_kwh: float, feed_in_tariff_eur_per_kwh: float) -> bool:
+    """
+    Save cost increment to database
 
-    for reading in readings:
-        if prev_reading is None:
-            prev_reading = reading
-            continue
+    Returns:
+        True if successful, False otherwise
+    """
+    try:
+        db_path = DB_PATH
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
 
-        price = reading.get("electricity_price")
-        timestamp = reading.get("timestamp")
-        prev_timestamp = prev_reading.get("timestamp")
+        cursor.execute("""
+            INSERT INTO energy_costs (timestamp, grid_import_kwh, grid_export_kwh,
+                                     cost_import_eur, revenue_export_eur, net_cost_eur,
+                                     electricity_price_eur_per_kwh, feed_in_tariff_eur_per_kwh)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (timestamp, grid_import_kwh, grid_export_kwh,
+              cost_import_eur, revenue_export_eur, net_cost_eur,
+              electricity_price_eur_per_kwh, feed_in_tariff_eur_per_kwh))
 
-        if price is None:
-            prev_reading = reading
-            continue
+        conn.commit()
+        conn.close()
+        return True
+    except Exception as e:
+        print(f"Error saving cost reading: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
 
-        # Convert price to €/kWh
-        price_eur = price
-        if price > 1.0:  # Likely in Cent
-            price_eur = price / 100.0
 
-        # Calculate energy differences with sensor type awareness
-        # Grid Import
-        grid_import_prev = prev_reading.get("grid_import_energy_kwh", 0) or 0
-        grid_import_curr = reading.get("grid_import_energy_kwh", 0) or 0
-        grid_import_kwh = calculate_energy_difference(
-            grid_import_prev, grid_import_curr, grid_import_sensor_type,
-            prev_timestamp, timestamp
-        )
+def calculate_accumulated_costs(start_date: str, end_date: str) -> Dict:
+    """
+    Calculate accumulated costs for given period
 
-        # Grid Export
-        grid_export_prev = prev_reading.get("grid_export_energy_kwh", 0) or 0
-        grid_export_curr = reading.get("grid_export_energy_kwh", 0) or 0
-        grid_export_kwh = calculate_energy_difference(
-            grid_export_prev, grid_export_curr, grid_export_sensor_type,
-            prev_timestamp, timestamp
-        )
+    Args:
+        start_date: Start date (ISO format)
+        end_date: End date (ISO format)
 
-        # Battery charge/discharge
-        battery_charge_prev = prev_reading.get("battery_charge_energy_kwh", 0) or 0
-        battery_charge_curr = reading.get("battery_charge_energy_kwh", 0) or 0
-        battery_charge_diff = calculate_energy_difference(
-            battery_charge_prev, battery_charge_curr, battery_charge_sensor_type,
-            prev_timestamp, timestamp
-        )
+    Returns:
+        Dict with daily, monthly, and total costs
+    """
+    try:
+        db_path = DB_PATH
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
 
-        battery_discharge_prev = prev_reading.get("battery_discharge_energy_kwh", 0) or 0
-        battery_discharge_curr = reading.get("battery_discharge_energy_kwh", 0) or 0
-        battery_discharge_diff = calculate_energy_difference(
-            battery_discharge_prev, battery_discharge_curr, battery_discharge_sensor_type,
-            prev_timestamp, timestamp
-        )
+        # Handle date format
+        start_query = start_date
+        end_query = end_date
+        if len(start_date) == 10:  # Date only (YYYY-MM-DD)
+            start_query = start_date + "T00:00:00"
+        if len(end_date) == 10:  # Date only (YYYY-MM-DD)
+            end_query = end_date + "T23:59:59"
 
-        # Strategy A: With battery (actual costs)
-        # Grid import includes battery charging
-        cost_with += grid_import_kwh * price_eur
+        # Get all cost readings for period
+        cursor.execute("""
+            SELECT * FROM energy_costs
+            WHERE timestamp >= ? AND timestamp <= ?
+            ORDER BY timestamp
+        """, (start_query, end_query))
 
-        # Strategy B: Without battery (hypothetical costs)
-        # Remove battery charging (would not charge from grid)
-        # Add battery discharging (would need to import instead)
-        net_import_without_battery_kwh = (
-            grid_import_kwh
-            - battery_charge_diff  # Would not charge from grid
-            + battery_discharge_diff  # Would need to import instead
-        )
-        cost_without += max(0, net_import_without_battery_kwh) * price_eur
+        rows = cursor.fetchall()
+        conn.close()
 
-        data_points.append({
-            "timestamp": timestamp,
-            "cost_with": round(cost_with, 2),
-            "cost_without": round(cost_without, 2),
-            "grid_import_kwh": round(grid_import_kwh, 4),
-            "battery_charge_kwh": round(battery_charge_diff, 4),
-            "battery_discharge_kwh": round(battery_discharge_diff, 4),
-            "price": round(price_eur, 4)
-        })
+        if not rows:
+            return {
+                "total_cost_import_eur": 0.0,
+                "total_revenue_export_eur": 0.0,
+                "total_net_cost_eur": 0.0,
+                "total_grid_import_kwh": 0.0,
+                "total_grid_export_kwh": 0.0
+            }
 
-        prev_reading = reading
+        # Sum all values
+        total_cost_import = sum(row["cost_import_eur"] or 0 for row in rows)
+        total_revenue_export = sum(row["revenue_export_eur"] or 0 for row in rows)
+        total_net_cost = sum(row["net_cost_eur"] or 0 for row in rows)
+        total_grid_import = sum(row["grid_import_kwh"] or 0 for row in rows)
+        total_grid_export = sum(row["grid_export_kwh"] or 0 for row in rows)
 
-    savings = cost_without - cost_with
+        return {
+            "total_cost_import_eur": round(total_cost_import, 2),
+            "total_revenue_export_eur": round(total_revenue_export, 2),
+            "total_net_cost_eur": round(total_net_cost, 2),
+            "total_grid_import_kwh": round(total_grid_import, 4),
+            "total_grid_export_kwh": round(total_grid_export, 4),
+            "data_points": len(rows)
+        }
 
-    return {
-        "cost_with_strategy": round(cost_with, 2),
-        "cost_without_strategy": round(cost_without, 2),
-        "savings": round(savings, 2),
-        "data_points": data_points
-    }
+    except Exception as e:
+        print(f"Error calculating accumulated costs: {e}")
+        import traceback
+        traceback.print_exc()
+        return {
+            "total_cost_import_eur": 0.0,
+            "total_revenue_export_eur": 0.0,
+            "total_net_cost_eur": 0.0,
+            "total_grid_import_kwh": 0.0,
+            "total_grid_export_kwh": 0.0,
+            "data_points": 0
+        }
+
+
+def get_daily_costs(date: str) -> Dict:
+    """Get costs for a specific day"""
+    start_date = date + "T00:00:00"
+    end_date = date + "T23:59:59"
+    return calculate_accumulated_costs(start_date, end_date)
+
+
+def get_monthly_costs(year: int, month: int) -> Dict:
+    """Get costs for a specific month"""
+    start_date = f"{year}-{month:02d}-01T00:00:00"
+    # Get last day of month
+    if month == 12:
+        end_date = f"{year}-12-31T23:59:59"
+    else:
+        next_month = datetime.date(year, month + 1, 1)
+        last_day = next_month - datetime.timedelta(days=1)
+        end_date = f"{year}-{month:02d}-{last_day.day:02d}T23:59:59"
+    return calculate_accumulated_costs(start_date, end_date)
+
+
+def get_total_costs() -> Dict:
+    """Get total costs from all time"""
+    return calculate_accumulated_costs("1970-01-01", "2099-12-31")
 

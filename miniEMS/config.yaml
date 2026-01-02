@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration#add-on-config
 name: miniEMS
-version: "1.8.1"
+version: "2.0.0"
 slug: miniems
 description: miniEMS add-on
 url: "https://github.com/GuidoJeuken-6512/miniEMS/tree/main/miniEMS"
@@ -25,14 +25,19 @@ options:
   battery_discharge_energy_sensor_daily: false
   house_energy_sensor: ""
   house_energy_sensor_daily: false
+  inverter_verluste_energy_sensor: ""
+  inverter_verluste_energy_sensor_daily: false
   battery_soc_sensor: ""
   electricity_price_sensor: ""
+  grid_power_sensor: ""
+  feed_in_tariff: 0.08
   ha_api_token: ""
   battery_strategy_type: "threshold"
   price_threshold: 0.20
   charge_schedule: ""
   schedule_config: ""
-  update_interval: 60
+  update_interval: 30
+  cost_calculation_interval: 9
   data_retention_days: 365
 schema:
   grid_import_energy_sensor: "str?"
@@ -47,12 +52,17 @@ schema:
   battery_discharge_energy_sensor_daily: "bool?"
   house_energy_sensor: "str?"
   house_energy_sensor_daily: "bool?"
+  inverter_verluste_energy_sensor: "str?"
+  inverter_verluste_energy_sensor_daily: "bool?"
   battery_soc_sensor: "str?"
   electricity_price_sensor: "str?"
+  grid_power_sensor: "str?"
+  feed_in_tariff: "float?"
   ha_api_token: "str?"
   battery_strategy_type: "str?"
   price_threshold: "float?"
   charge_schedule: "str?"
   schedule_config: "str?"
   update_interval: "int?"
+  cost_calculation_interval: "int?"
   data_retention_days: "int?"

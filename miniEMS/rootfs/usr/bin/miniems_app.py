@@ -17,17 +17,18 @@ import subprocess
 
 # Import modules
 from config import SensorConfig, load_config, save_config
-from database import init_database, save_energy_reading, calculate_daily_energy_flow, cleanup_old_data
+from database import init_database, save_energy_reading, cleanup_old_data
+# calculate_daily_energy_flow removed - energy flow diagrams are no longer used
 from ha_integration import (
-    get_sensor_value, get_sensors_from_ha,
-    update_ha_sensor, update_all_cost_sensors, generate_sensor_entity_id
+    get_sensor_value, get_sensors_from_ha, delete_cost_sensors_from_ha, update_cost_sensors
 )
-from cost_calculation import calculate_energy_costs
+# cost_calculation import removed - cost calculations are no longer used
 from utils import validate_schedule_coverage, get_normalized_energy_sensor_value
 from const import (
     VERSION, INGRESS_PORT, LOG_FILE_PATH, DEFAULT_UPDATE_INTERVAL,
     SECONDS_PER_DAY, HOUSEKEEPING_INTERVAL_SECONDS, HOUSEKEEPING_ERROR_RETRY_SECONDS,
-    DEFAULT_CHART_HEIGHT, MIN_UPDATE_INTERVAL, MAX_DATA_RETENTION_DAYS,
+    DEFAULT_CHART_HEIGHT, MIN_UPDATE_INTERVAL, MAX_DATA_RETENTION_DAYS, DEFAULT_FEED_IN_TARIFF,
+    DEFAULT_COST_CALCULATION_INTERVAL,
     MIN_HOUR, MAX_HOUR, MIN_MINUTE, MAX_MINUTE,
     DEFAULT_BATTERY_STRATEGY_TYPE, DEFAULT_PRICE_THRESHOLD, DEFAULT_DATA_RETENTION_DAYS
 )
@@ -35,23 +36,19 @@ from const import (
 # Background task for data collection
 data_collection_running = False
 data_collection_thread = None
-sensor_update_running = False
-sensor_update_thread = None
+cost_calculation_running = False
+cost_calculation_thread = None
+cost_sensor_update_running = False
+cost_sensor_update_thread = None
 housekeeping_running = False
 housekeeping_thread = None
 
-def sensor_update_worker():
-    """Background worker to update cost sensors periodically"""
-    global sensor_update_running
-    while sensor_update_running:
-        try:
-            # Update sensors every 7 seconds
-            threading.Event().wait(7)
-            if sensor_update_running:
-                update_all_cost_sensors()
-        except Exception as e:
-            print(f"Error in sensor update worker: {e}")
-            threading.Event().wait(7)  # Wait 7 seconds on error
+# Cache for sensor values to improve performance
+sensor_cache = {}
+sensor_cache_timestamp = {}
+CACHE_TTL = 2  # Cache time-to-live in seconds
+
+# sensor_update_worker removed - cost sensors are no longer used
 
 
 def data_collection_worker():
@@ -95,6 +92,22 @@ def data_collection_worker():
                 house_data = get_sensor_value(config.house_energy_sensor)
                 house_energy_kwh = get_normalized_energy_sensor_value(config.house_energy_sensor, house_data)
 
+            inverter_verluste_energy_kwh = None
+            if config.inverter_verluste_energy_sensor:
+                inverter_verluste_data = get_sensor_value(config.inverter_verluste_energy_sensor)
+                inverter_verluste_energy_kwh = get_normalized_energy_sensor_value(config.inverter_verluste_energy_sensor, inverter_verluste_data)
+
+            # Note: grid_power_w and electricity_price are now read in cost_calculation_worker (9s interval)
+            # They are still saved here for database records, but cost calculation happens separately
+            grid_power_w = None
+            if config.grid_power_sensor:
+                power_data = get_sensor_value(config.grid_power_sensor)
+                if power_data.get("available"):
+                    try:
+                        grid_power_w = float(power_data.get("state", 0))
+                    except (ValueError, TypeError):
+                        pass
+
             if config.electricity_price_sensor:
                 price_data = get_sensor_value(config.electricity_price_sensor)
                 if price_data.get("available"):
@@ -111,10 +124,12 @@ def data_collection_worker():
                     except (ValueError, TypeError):
                         pass
 
-            # Save to database
+            # Save to database (energy sensors only, 30s interval)
             save_energy_reading(grid_import_energy_kwh, grid_export_energy_kwh, battery_charge_energy_kwh,
                                battery_discharge_energy_kwh, pv_energy_kwh, house_energy_kwh,
-                               electricity_price, battery_soc)
+                               inverter_verluste_energy_kwh, electricity_price, battery_soc, grid_power_w)
+
+            # Note: Cost calculation is now done in separate cost_calculation_worker (9s interval)
 
             # Wait for next interval
             interval = config.update_interval if config.update_interval > 0 else DEFAULT_UPDATE_INTERVAL
@@ -125,6 +140,66 @@ def data_collection_worker():
         except Exception as e:
             print(f"Error in data collection worker: {e}")
             threading.Event().wait(10)  # Wait 10 seconds on error
+
+
+def cost_calculation_worker():
+    """Background worker to calculate costs from power and price sensors (9s interval)"""
+    global cost_calculation_running
+    while cost_calculation_running:
+        try:
+            config = load_config()
+
+            # Read power and price sensors (fast update for precise cost calculation)
+            grid_power_w = None
+            electricity_price = None
+
+            if config.grid_power_sensor:
+                power_data = get_sensor_value(config.grid_power_sensor)
+                if power_data.get("available"):
+                    try:
+                        grid_power_w = float(power_data.get("state", 0))
+                    except (ValueError, TypeError):
+                        pass
+
+            if config.electricity_price_sensor:
+                price_data = get_sensor_value(config.electricity_price_sensor)
+                if price_data.get("available"):
+                    try:
+                        electricity_price = float(price_data.get("state", 0))
+                    except (ValueError, TypeError):
+                        pass
+
+            # Calculate and save cost increment if power sensor and price are available
+            if grid_power_w is not None and electricity_price is not None:
+                from cost_calculation import calculate_cost_increment
+                try:
+                    calculate_cost_increment(grid_power_w, electricity_price, config.feed_in_tariff, config.cost_calculation_interval)
+                except Exception as e:
+                    print(f"Error calculating cost increment: {e}")
+
+            # Wait for next interval (9 seconds)
+            interval = config.cost_calculation_interval if config.cost_calculation_interval > 0 else DEFAULT_COST_CALCULATION_INTERVAL
+            for _ in range(interval):
+                if not cost_calculation_running:
+                    break
+                threading.Event().wait(1)
+        except Exception as e:
+            print(f"Error in cost calculation worker: {e}")
+            threading.Event().wait(10)  # Wait 10 seconds on error
+
+
+def cost_sensor_update_worker():
+    """Background worker to update cost sensors periodically"""
+    global cost_sensor_update_running
+    while cost_sensor_update_running:
+        try:
+            # Update sensors every 60 seconds
+            threading.Event().wait(60)
+            if cost_sensor_update_running:
+                update_cost_sensors()
+        except Exception as e:
+            print(f"Error in cost sensor update worker: {e}")
+            threading.Event().wait(60)  # Wait 60 seconds on error
 
 
 def housekeeping_worker():
@@ -155,7 +230,7 @@ def housekeeping_worker():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events"""
-    global data_collection_running, data_collection_thread, sensor_update_running, sensor_update_thread, housekeeping_running, housekeeping_thread
+    global data_collection_running, data_collection_thread, cost_calculation_running, cost_calculation_thread, cost_sensor_update_running, cost_sensor_update_thread, housekeeping_running, housekeeping_thread
 
     # Startup: Load and verify configuration
     print("Starting miniEMS application...")
@@ -176,11 +251,19 @@ async def lifespan(app: FastAPI):
     data_collection_thread.start()
     print("Data collection worker started")
 
-    # Start sensor update worker
-    sensor_update_running = True
-    sensor_update_thread = threading.Thread(target=sensor_update_worker, daemon=True)
-    sensor_update_thread.start()
-    print("Sensor update worker started")
+    # Sensor update worker removed - cost sensors are no longer used
+
+    # Start cost calculation worker (9s interval for power and price)
+    cost_calculation_running = True
+    cost_calculation_thread = threading.Thread(target=cost_calculation_worker, daemon=True)
+    cost_calculation_thread.start()
+    print("Cost calculation worker started")
+
+    # Start cost sensor update worker (updates HA sensors every 60s)
+    cost_sensor_update_running = True
+    cost_sensor_update_thread = threading.Thread(target=cost_sensor_update_worker, daemon=True)
+    cost_sensor_update_thread.start()
+    print("Cost sensor update worker started")
 
     # Start housekeeping worker
     housekeeping_running = True
@@ -188,23 +271,27 @@ async def lifespan(app: FastAPI):
     housekeeping_thread.start()
     print("Housekeeping worker started")
 
-    # Initial sensor update
+    # Delete cost sensors from HA on startup (one-time cleanup)
     try:
-        update_all_cost_sensors()
+        print("Cleaning up cost sensors from Home Assistant...")
+        delete_cost_sensors_from_ha()
     except Exception as e:
-        print(f"Error in initial sensor update: {e}")
+        print(f"Error cleaning up cost sensors: {e}")
 
     yield
 
     # Shutdown
     print("Shutting down miniEMS application...")
     data_collection_running = False
-    sensor_update_running = False
+    cost_calculation_running = False
+    cost_sensor_update_running = False
     housekeeping_running = False
     if data_collection_thread:
         data_collection_thread.join(timeout=5)
-    if sensor_update_thread:
-        sensor_update_thread.join(timeout=5)
+    if cost_calculation_thread:
+        cost_calculation_thread.join(timeout=5)
+    if cost_sensor_update_thread:
+        cost_sensor_update_thread.join(timeout=5)
     if housekeeping_thread:
         housekeeping_thread.join(timeout=5)
 
@@ -285,13 +372,18 @@ async def get_config():
         "battery_discharge_energy_sensor_daily": config.battery_discharge_energy_sensor_daily,
         "house_energy_sensor": config.house_energy_sensor,
         "house_energy_sensor_daily": config.house_energy_sensor_daily,
+        "inverter_verluste_energy_sensor": config.inverter_verluste_energy_sensor,
+        "inverter_verluste_energy_sensor_daily": config.inverter_verluste_energy_sensor_daily,
         "battery_soc_sensor": config.battery_soc_sensor,
         "electricity_price_sensor": config.electricity_price_sensor,
+        "grid_power_sensor": config.grid_power_sensor,
+        "feed_in_tariff": config.feed_in_tariff,
         "battery_strategy_type": config.battery_strategy_type,
         "price_threshold": config.price_threshold,
         "charge_schedule": config.charge_schedule,
         "schedule_config": config.schedule_config,
         "update_interval": config.update_interval,
+        "cost_calculation_interval": config.cost_calculation_interval,
         "data_retention_days": config.data_retention_days
     }
 
@@ -364,13 +456,18 @@ async def save_config_endpoint(request: Request):
                 battery_discharge_energy_sensor_daily=safe_bool(data.get("battery_discharge_energy_sensor_daily"), False),
                 house_energy_sensor=data.get("house_energy_sensor", "") or "",
                 house_energy_sensor_daily=safe_bool(data.get("house_energy_sensor_daily"), False),
+                inverter_verluste_energy_sensor=data.get("inverter_verluste_energy_sensor", "") or "",
+                inverter_verluste_energy_sensor_daily=safe_bool(data.get("inverter_verluste_energy_sensor_daily"), False),
                 battery_soc_sensor=data.get("battery_soc_sensor", "") or "",
                 electricity_price_sensor=data.get("electricity_price_sensor", "") or "",
+                grid_power_sensor=data.get("grid_power_sensor", "") or "",
+                feed_in_tariff=float(data.get("feed_in_tariff", DEFAULT_FEED_IN_TARIFF)),
                 battery_strategy_type=data.get("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE) or DEFAULT_BATTERY_STRATEGY_TYPE,
                 price_threshold=price_threshold,
                 charge_schedule=data.get("charge_schedule", "") or "",
                 schedule_config=data.get("schedule_config", "") or "",
                 update_interval=update_interval,
+                cost_calculation_interval=int(data.get("cost_calculation_interval", DEFAULT_COST_CALCULATION_INTERVAL)),
                 data_retention_days=data_retention_days
             )
         except Exception as e:
@@ -439,26 +536,46 @@ async def get_sensor(entity_id: str):
 
 @app.get("/api/sensors/values")
 async def get_sensor_values():
-    """Get all configured sensor values (energy sensors)"""
+    """Get all configured sensor values (energy sensors) with caching"""
+    import time
+    current_time = time.time()
     config = load_config()
     values = {}
 
+    def get_cached_sensor_value(sensor_key, entity_id):
+        """Get sensor value from cache or fetch if expired"""
+        if entity_id:
+            cache_key = f"{sensor_key}_{entity_id}"
+            # Check if cached value is still valid
+            if cache_key in sensor_cache and cache_key in sensor_cache_timestamp:
+                cache_age = current_time - sensor_cache_timestamp[cache_key]
+                if cache_age < CACHE_TTL:
+                    return sensor_cache[cache_key]
+            # Fetch new value and cache it
+            value = get_sensor_value(entity_id)
+            sensor_cache[cache_key] = value
+            sensor_cache_timestamp[cache_key] = current_time
+            return value
+        return None
+
     if config.grid_import_energy_sensor:
-        values["grid_import_energy"] = get_sensor_value(config.grid_import_energy_sensor)
+        values["grid_import_energy"] = get_cached_sensor_value("grid_import_energy", config.grid_import_energy_sensor)
     if config.grid_export_energy_sensor:
-        values["grid_export_energy"] = get_sensor_value(config.grid_export_energy_sensor)
+        values["grid_export_energy"] = get_cached_sensor_value("grid_export_energy", config.grid_export_energy_sensor)
     if config.pv_energy_sensor:
-        values["pv_energy"] = get_sensor_value(config.pv_energy_sensor)
+        values["pv_energy"] = get_cached_sensor_value("pv_energy", config.pv_energy_sensor)
     if config.battery_charge_energy_sensor:
-        values["battery_charge_energy"] = get_sensor_value(config.battery_charge_energy_sensor)
+        values["battery_charge_energy"] = get_cached_sensor_value("battery_charge_energy", config.battery_charge_energy_sensor)
     if config.battery_discharge_energy_sensor:
-        values["battery_discharge_energy"] = get_sensor_value(config.battery_discharge_energy_sensor)
+        values["battery_discharge_energy"] = get_cached_sensor_value("battery_discharge_energy", config.battery_discharge_energy_sensor)
     if config.house_energy_sensor:
-        values["house_energy"] = get_sensor_value(config.house_energy_sensor)
+        values["house_energy"] = get_cached_sensor_value("house_energy", config.house_energy_sensor)
+    if config.inverter_verluste_energy_sensor:
+        values["inverter_verluste_energy"] = get_cached_sensor_value("inverter_verluste_energy", config.inverter_verluste_energy_sensor)
     if config.battery_soc_sensor:
-        values["battery_soc"] = get_sensor_value(config.battery_soc_sensor)
+        values["battery_soc"] = get_cached_sensor_value("battery_soc", config.battery_soc_sensor)
     if config.electricity_price_sensor:
-        values["electricity_price"] = get_sensor_value(config.electricity_price_sensor)
+        values["electricity_price"] = get_cached_sensor_value("electricity_price", config.electricity_price_sensor)
 
     return values
 
@@ -471,6 +588,22 @@ async def run_housekeeping():
         retention_days = config.data_retention_days if config.data_retention_days > 0 else DEFAULT_DATA_RETENTION_DAYS
         result = cleanup_old_data(retention_days)
         return result
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.post("/api/cleanup/cost-sensors")
+async def cleanup_cost_sensors():
+    """Delete all miniEMS cost sensors from Home Assistant"""
+    try:
+        success = delete_cost_sensors_from_ha()
+        return {
+            "success": success,
+            "message": "Cost sensors deleted from Home Assistant" if success else "Failed to delete cost sensors"
+        }
     except Exception as e:
         return JSONResponse(
             status_code=500,
@@ -761,6 +894,13 @@ async def root():
                     <div class="sensor-last-change" id="houseEnergyLastChange" style="font-size: 11px; color: #666; margin-top: 5px;">-</div>
                 </div>
                 <div class="sensor-card">
+                    <h3>Inverter Verluste</h3>
+                    <div class="sensor-value" id="inverterVerlusteEnergyValue">-</div>
+                    <div class="sensor-unit" id="inverterVerlusteEnergyUnit">kWh</div>
+                    <div class="sensor-name" id="inverterVerlusteEnergyName">Nicht konfiguriert</div>
+                    <div class="sensor-last-change" id="inverterVerlusteEnergyLastChange" style="font-size: 11px; color: #666; margin-top: 5px;">-</div>
+                </div>
+                <div class="sensor-card">
                     <h3>Battery SOC</h3>
                     <div class="sensor-value" id="batterySOCValue">-</div>
                     <div class="sensor-unit" id="batterySOCUnit">%</div>
@@ -890,6 +1030,18 @@ async def root():
                         document.getElementById('houseEnergyValue').textContent = '-';
                         document.getElementById('houseEnergyName').textContent = 'Nicht verfügbar';
                         updateLastChange('houseEnergy', null);
+                    }
+
+                    // Inverter Verluste Energy
+                    if (data.inverter_verluste_energy && data.inverter_verluste_energy.available) {
+                        document.getElementById('inverterVerlusteEnergyValue').textContent = parseFloat(data.inverter_verluste_energy.state).toFixed(2);
+                        document.getElementById('inverterVerlusteEnergyUnit').textContent = data.inverter_verluste_energy.unit || 'kWh';
+                        document.getElementById('inverterVerlusteEnergyName').textContent = data.inverter_verluste_energy.name;
+                        updateLastChange('inverterVerlusteEnergy', data.inverter_verluste_energy);
+                    } else {
+                        document.getElementById('inverterVerlusteEnergyValue').textContent = '-';
+                        document.getElementById('inverterVerlusteEnergyName').textContent = 'Nicht verfügbar';
+                        updateLastChange('inverterVerlusteEnergy', null);
                     }
 
                     // Battery SOC
@@ -1215,6 +1367,21 @@ async def config_page():
                     </div>
 
                     <div class="form-group">
+                        <label for="inverterVerlusteEnergySensor">Inverter Verluste Sensor (kWh, kumulativ)</label>
+                        <select id="inverterVerlusteEnergySensor" name="inverter_verluste_energy_sensor" onchange="autoDetectSensorType('inverterVerlusteEnergy')">
+                            <option value="">-- Bitte wählen --</option>
+                        </select>
+                        <div style="margin-top: 8px;">
+                            <label style="display: flex; align-items: center; cursor: pointer; font-weight: normal;">
+                                <input type="checkbox" id="inverterVerlusteEnergySensorDaily" name="inverter_verluste_energy_sensor_daily" style="margin-right: 8px; width: auto;">
+                                <span>Sensor wird täglich zurückgesetzt (z.B. "today" Sensoren)</span>
+                            </label>
+                            <small style="display: block; margin-top: 4px; color: #666; font-size: 11px;">Wenn aktiviert: Sensor wird um Mitternacht auf 0 zurückgesetzt. Wenn deaktiviert: Sensor ist kumulativ (Werte steigen kontinuierlich).</small>
+                        </div>
+                        <small>Sensor für Inverter-Verluste (kWh, kumulativ)</small>
+                    </div>
+
+                    <div class="form-group">
                         <label for="batterySOCSensor">Battery SOC Sensor</label>
                         <select id="batterySOCSensor" name="battery_soc_sensor">
                             <option value="">-- Bitte wählen --</option>
@@ -1228,6 +1395,32 @@ async def config_page():
                             <option value="">-- Bitte wählen --</option>
                         </select>
                         <small>Sensor, der den aktuellen Strompreis angibt (z.B. in Cent/kWh oder €/kWh)</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="gridPowerSensor">Grid Power Sensor (W)</label>
+                        <select id="gridPowerSensor" name="grid_power_sensor">
+                            <option value="">-- Bitte wählen --</option>
+                        </select>
+                        <small>Power-Sensor für Grid (kann negativ sein für Export, positiv für Import). Wird für präzise Kostenberechnung verwendet.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="feedInTariff">Einspeisevergütung (€/kWh)</label>
+                        <input type="number" id="feedInTariff" name="feed_in_tariff" step="0.001" min="0" value="0.08">
+                        <small>Vergütung für eingespeisten Strom (Standard: 0.08 €/kWh)</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="updateInterval">Update-Intervall für Energie-Sensoren (Sekunden)</label>
+                        <input type="number" id="updateInterval" name="update_interval" min="10" value="30">
+                        <small>Intervall für das Abfragen der Energie-Sensoren (Standard: 30 Sekunden)</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="costCalculationInterval">Update-Intervall für Kostenberechnung (Sekunden)</label>
+                        <input type="number" id="costCalculationInterval" name="cost_calculation_interval" min="5" value="9">
+                        <small>Intervall für Power- und Preis-Sensoren für präzise Kostenberechnung (Standard: 9 Sekunden)</small>
                     </div>
 
                     <button type="submit" class="btn" id="saveBtn">Konfiguration speichern</button>
@@ -1247,6 +1440,7 @@ async def config_page():
                     const batteryChargeSelect = document.getElementById('batteryChargeEnergySensor');
                     const batteryDischargeSelect = document.getElementById('batteryDischargeEnergySensor');
                     const houseSelect = document.getElementById('houseEnergySensor');
+                    const inverterVerlusteSelect = document.getElementById('inverterVerlusteEnergySensor');
 
                     energyData.sensors.forEach(sensor => {
                         const option = document.createElement('option');
@@ -1259,6 +1453,7 @@ async def config_page():
                         batteryChargeSelect.appendChild(option.cloneNode(true));
                         batteryDischargeSelect.appendChild(option.cloneNode(true));
                         houseSelect.appendChild(option.cloneNode(true));
+                        inverterVerlusteSelect.appendChild(option.cloneNode(true));
                     });
 
                     // Load SOC sensors
@@ -1277,6 +1472,18 @@ async def config_page():
                     const allSensorsResponse = await fetch('./api/sensors/all');
                     const allSensorsData = await allSensorsResponse.json();
                     const electricityPriceSelect = document.getElementById('electricityPriceSensor');
+                    const gridPowerSelect = document.getElementById('gridPowerSensor');
+
+                    // Load power sensors
+                    const powerResponse = await fetch('./api/sensors/power');
+                    const powerData = await powerResponse.json();
+
+                    powerData.sensors.forEach(sensor => {
+                        const option = document.createElement('option');
+                        option.value = sensor.entity_id;
+                        option.textContent = `${sensor.name} (${sensor.entity_id})`;
+                        gridPowerSelect.appendChild(option);
+                    });
 
                     allSensorsData.sensors.forEach(sensor => {
                         const option = document.createElement('option');
@@ -1322,11 +1529,36 @@ async def config_page():
                         houseSelect.value = config.house_energy_sensor;
                         document.getElementById('houseEnergySensorDaily').checked = config.house_energy_sensor_daily || false;
                     }
+                    if (config.inverter_verluste_energy_sensor) {
+                        inverterVerlusteSelect.value = config.inverter_verluste_energy_sensor;
+                        document.getElementById('inverterVerlusteEnergySensorDaily').checked = config.inverter_verluste_energy_sensor_daily || false;
+                    }
                     if (config.battery_soc_sensor) {
                         socSelect.value = config.battery_soc_sensor;
                     }
                     if (config.electricity_price_sensor) {
                         electricityPriceSelect.value = config.electricity_price_sensor;
+                    }
+                    if (config.grid_power_sensor && gridPowerSelect) {
+                        gridPowerSelect.value = config.grid_power_sensor;
+                    }
+                    if (config.feed_in_tariff !== undefined) {
+                        const feedInTariffInput = document.getElementById('feedInTariff');
+                        if (feedInTariffInput) {
+                            feedInTariffInput.value = config.feed_in_tariff;
+                        }
+                    }
+                    if (config.update_interval !== undefined) {
+                        const updateIntervalInput = document.getElementById('updateInterval');
+                        if (updateIntervalInput) {
+                            updateIntervalInput.value = config.update_interval;
+                        }
+                    }
+                    if (config.cost_calculation_interval !== undefined) {
+                        const costCalculationIntervalInput = document.getElementById('costCalculationInterval');
+                        if (costCalculationIntervalInput) {
+                            costCalculationIntervalInput.value = config.cost_calculation_interval;
+                        }
                     }
 
                     // Auto-detect sensor types based on names (if not already set)
@@ -1336,6 +1568,7 @@ async def config_page():
                     autoDetectSensorType('batteryChargeEnergy');
                     autoDetectSensorType('batteryDischargeEnergy');
                     autoDetectSensorType('houseEnergy');
+                    autoDetectSensorType('inverterVerlusteEnergy');
                 } catch (error) {
                     console.error('Error loading sensors:', error);
                     showMessage('Fehler beim Laden der Sensoren', 'error');
@@ -1415,13 +1648,18 @@ async def config_page():
                     battery_discharge_energy_sensor_daily: document.getElementById('batteryDischargeEnergySensorDaily').checked,
                     house_energy_sensor: document.getElementById('houseEnergySensor').value,
                     house_energy_sensor_daily: document.getElementById('houseEnergySensorDaily').checked,
+                    inverter_verluste_energy_sensor: document.getElementById('inverterVerlusteEnergySensor').value,
+                    inverter_verluste_energy_sensor_daily: document.getElementById('inverterVerlusteEnergySensorDaily').checked,
                     battery_soc_sensor: document.getElementById('batterySOCSensor').value,
                     electricity_price_sensor: document.getElementById('electricityPriceSensor').value,
+                    grid_power_sensor: document.getElementById('gridPowerSensor').value,
+                    feed_in_tariff: parseFloat(document.getElementById('feedInTariff').value) || 0.08,
                     battery_strategy_type: document.getElementById('batteryStrategyType') ? document.getElementById('batteryStrategyType').value : 'threshold',
                     price_threshold: parseFloat(document.getElementById('priceThreshold') ? document.getElementById('priceThreshold').value : '0.20'),
                     charge_schedule: chargeSchedule,
                     schedule_config: scheduleConfig,
-                    update_interval: parseInt(document.getElementById('updateInterval') ? document.getElementById('updateInterval').value : '60'),
+                    update_interval: parseInt(document.getElementById('updateInterval') ? document.getElementById('updateInterval').value : '30'),
+                    cost_calculation_interval: parseInt(document.getElementById('costCalculationInterval') ? document.getElementById('costCalculationInterval').value : '9'),
                     data_retention_days: parseInt(document.getElementById('dataRetentionDays') ? document.getElementById('dataRetentionDays').value : '365')
                 };
 
@@ -1779,7 +2017,7 @@ async def logs_page():
 
 @app.get("/energy-costs", response_class=HTMLResponse)
 async def energy_costs_page():
-    """Energy costs comparison page"""
+    """Energy costs page - simplified without graphs and calculations"""
     html_content = """
     <!DOCTYPE html>
     <html lang="de">
@@ -1787,8 +2025,6 @@ async def energy_costs_page():
         <title>miniEMS - Energiekosten</title>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js"></script>
-        <script src="https://cdn.plot.ly/plotly-2.26.0.min.js"></script>
         <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
             body {
@@ -1833,52 +2069,12 @@ async def energy_costs_page():
                 border-radius: 12px;
                 box-shadow: 0 4px 6px rgba(0,0,0,0.1);
             }
-            .controls {
-                display: flex;
-                gap: 10px;
-                margin-bottom: 20px;
-                align-items: center;
-                flex-wrap: wrap;
-            }
-            .controls select,
-            .controls button {
-                padding: 8px 16px;
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                font-size: 14px;
-                cursor: pointer;
-            }
-            .controls button {
-                background: #03a9f4;
-                color: white;
-                border: none;
-            }
-            .controls button:hover { background: #0288d1; }
-            .chart-container {
-                position: relative;
-                height: 400px;
-                margin-bottom: 20px;
-            }
-            .summary {
-                display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-                gap: 15px;
-                margin-top: 20px;
-            }
-            .summary-card {
-                background: #f5f5f5;
-                padding: 15px;
-                border-radius: 8px;
-            }
-            .summary-card h3 {
-                font-size: 14px;
+            .info-text {
                 color: #666;
-                margin-bottom: 8px;
-            }
-            .summary-card .value {
-                font-size: 24px;
-                font-weight: bold;
-                color: #03a9f4;
+                margin: 40px 0;
+                text-align: center;
+                font-size: 16px;
+                line-height: 1.6;
             }
         </style>
     </head>
@@ -1898,571 +2094,74 @@ async def energy_costs_page():
             </div>
 
             <div class="content">
-                <p style="color: #666; margin-bottom: 20px; text-align: center;">Vergleich der Energiekosten mit und ohne Batterie-Strategie</p>
-
-                <div class="controls">
-                    <label for="periodSelect" style="margin-right: 5px;">Zeitraum:</label>
-                    <select id="periodSelect">
-                        <option value="today">Heute</option>
-                        <option value="week">Diese Woche</option>
-                        <option value="month">Dieser Monat</option>
-                    </select>
-                    <label for="flowDateSelect" style="margin-left: 15px; margin-right: 5px;">Datum (Energiefluss):</label>
-                    <input type="date" id="flowDateSelect" style="padding: 8px 16px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px;">
-                    <button onclick="loadCosts(); loadEnergyFlow();">Aktualisieren</button>
-                    <button id="autoRefreshCostsBtn" onclick="toggleAutoRefreshCosts()" style="background-color: #03a9f4;">Auto-Refresh: AUS</button>
-                </div>
-
-                <div class="summary" id="summary" style="margin-top: 20px; margin-bottom: 30px;">
-                    <div class="summary-card">
-                        <h3>KOSTEN MIT BATTERIE</h3>
-                        <div class="value" id="costWith">-</div>
+                <div id="costsContainer">
+                    <div class="costs-grid">
+                        <div class="cost-card">
+                            <h3>Tageskosten</h3>
+                            <div class="cost-value" id="dailyCost">-</div>
+                            <div class="cost-details">
+                                <div>Import: <span id="dailyImport">-</span> €</div>
+                                <div>Export: <span id="dailyExport">-</span> €</div>
+                                <div>Netto: <span id="dailyNet">-</span> €</div>
+                            </div>
+                        </div>
+                        <div class="cost-card">
+                            <h3>Monatskosten</h3>
+                            <div class="cost-value" id="monthlyCost">-</div>
+                            <div class="cost-details">
+                                <div>Import: <span id="monthlyImport">-</span> €</div>
+                                <div>Export: <span id="monthlyExport">-</span> €</div>
+                                <div>Netto: <span id="monthlyNet">-</span> €</div>
+                            </div>
+                        </div>
+                        <div class="cost-card">
+                            <h3>Gesamtkosten</h3>
+                            <div class="cost-value" id="totalCost">-</div>
+                            <div class="cost-details">
+                                <div>Import: <span id="totalImport">-</span> €</div>
+                                <div>Export: <span id="totalExport">-</span> €</div>
+                                <div>Netto: <span id="totalNet">-</span> €</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="summary-card">
-                        <h3>KOSTEN OHNE BATTERIE</h3>
-                        <div class="value" id="costWithout">-</div>
-                    </div>
-                    <div class="summary-card">
-                        <h3>ERSPARNIS</h3>
-                        <div class="value" id="savings">-</div>
-                    </div>
-                </div>
-
-                <h2 style="margin-top: 30px; margin-bottom: 15px; color: #333; font-size: 18px;">Energiefluss (kWh)</h2>
-                <div id="flowChart" style="height: 500px; margin-bottom: 30px;"></div>
-
-                <h2 style="margin-top: 30px; margin-bottom: 15px; color: #333; font-size: 18px;">Energiekosten-Vergleich</h2>
-                <div class="chart-container" style="height: 400px;">
-                    <canvas id="costChart"></canvas>
                 </div>
             </div>
         </div>
 
         <script>
-            let costChart = null;
-            let autoRefreshCostsInterval = null;
-
             async function loadCosts() {
-                const period = document.getElementById('periodSelect').value;
-                let startDate, endDate;
-
-                const now = new Date();
-                if (period === 'today') {
-                    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-                    todayStart.setHours(0, 0, 0, 0);
-                    startDate = todayStart.toISOString();
-                    endDate = now.toISOString();
-                } else if (period === 'week') {
-                    const weekStart = new Date(now);
-                    weekStart.setDate(now.getDate() - now.getDay());
-                    weekStart.setHours(0, 0, 0, 0);
-                    startDate = weekStart.toISOString();
-                    endDate = now.toISOString();
-                } else {
-                    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-                    monthStart.setHours(0, 0, 0, 0);
-                    startDate = monthStart.toISOString();
-                    endDate = now.toISOString();
-                }
-
-                console.log(`[loadCosts] Period: ${period}, Start: ${startDate}, End: ${endDate}`);
-
                 try {
-                    // Add timestamp to prevent caching
-                    const timestamp = new Date().getTime();
-                    const url = `./api/energy-costs/compare?start_date=${startDate}&end_date=${endDate}&scenario=batterie_grid_load&_t=${timestamp}`;
-
-                    console.log('[loadCosts] Fetching from:', url);
-
-                    const response = await fetch(url, {
-                        method: 'GET',
-                        cache: 'no-cache',
-                        headers: {
-                            'Cache-Control': 'no-cache'
-                        }
-                    });
-
-                    if (!response.ok) {
-                        throw new Error(`HTTP error! status: ${response.status}`);
-                    }
-
+                    const response = await fetch('./api/energy-costs/current');
                     const data = await response.json();
 
-                    console.log('Cost calculation response:', data);
-
-                    const costWith = data.cost_with_strategy || 0;
-                    const costWithout = data.cost_without_strategy || 0;
-                    const savings = data.savings || 0;
-
-                    console.log('Updating UI with costs:', { costWith, costWithout, savings });
-
-                    const costWithElement = document.getElementById('costWith');
-                    const costWithoutElement = document.getElementById('costWithout');
-                    const savingsElement = document.getElementById('savings');
-
-                    if (costWithElement) {
-                        costWithElement.textContent = costWith.toFixed(2) + ' €';
-                    } else {
-                        console.error('Element costWith not found');
+                    if (data.daily) {
+                        document.getElementById('dailyCost').textContent = data.daily.total_net_cost_eur.toFixed(2) + ' €';
+                        document.getElementById('dailyImport').textContent = data.daily.total_cost_import_eur.toFixed(2);
+                        document.getElementById('dailyExport').textContent = data.daily.total_revenue_export_eur.toFixed(2);
+                        document.getElementById('dailyNet').textContent = data.daily.total_net_cost_eur.toFixed(2);
                     }
 
-                    if (costWithoutElement) {
-                        costWithoutElement.textContent = costWithout.toFixed(2) + ' €';
-                    } else {
-                        console.error('Element costWithout not found');
+                    if (data.monthly) {
+                        document.getElementById('monthlyCost').textContent = data.monthly.total_net_cost_eur.toFixed(2) + ' €';
+                        document.getElementById('monthlyImport').textContent = data.monthly.total_cost_import_eur.toFixed(2);
+                        document.getElementById('monthlyExport').textContent = data.monthly.total_revenue_export_eur.toFixed(2);
+                        document.getElementById('monthlyNet').textContent = data.monthly.total_net_cost_eur.toFixed(2);
                     }
 
-                    if (savingsElement) {
-                        savingsElement.textContent = savings.toFixed(2) + ' €';
-                        // Color savings based on positive/negative
-                        if (savings >= 0) {
-                            savingsElement.style.color = '#4CAF50';
-                        } else {
-                            savingsElement.style.color = '#f44336';
-                        }
-                    } else {
-                        console.error('Element savings not found');
+                    if (data.total) {
+                        document.getElementById('totalCost').textContent = data.total.total_net_cost_eur.toFixed(2) + ' €';
+                        document.getElementById('totalImport').textContent = data.total.total_cost_import_eur.toFixed(2);
+                        document.getElementById('totalExport').textContent = data.total.total_revenue_export_eur.toFixed(2);
+                        document.getElementById('totalNet').textContent = data.total.total_net_cost_eur.toFixed(2);
                     }
-
-                    // Update line chart for cost comparison
-                    if (typeof Chart === 'undefined') {
-                        console.error('Chart.js library not loaded!');
-                        return;
-                    }
-
-                    const costChartElement = document.getElementById('costChart');
-                    if (!costChartElement) {
-                        console.error('costChart element not found!');
-                        return;
-                    }
-
-                    if (costChart) {
-                        costChart.destroy();
-                    }
-
-                    const ctx = costChartElement.getContext('2d');
-                    if (!ctx) {
-                        console.error('Could not get 2d context from canvas!');
-                        return;
-                    }
-
-                    // Create line chart showing costs over time
-                    const dataPoints = data.data_points || [];
-                    console.log('[loadCosts] Creating chart with', dataPoints.length, 'data points');
-
-                    // Prepare data for time series chart
-                    const labels = [];
-                    const costWithData = [];
-                    const costWithoutData = [];
-
-                    dataPoints.forEach(point => {
-                        if (point.timestamp) {
-                            // Format timestamp for display
-                            const date = new Date(point.timestamp);
-                            const timeStr = date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-                            labels.push(timeStr);
-                            costWithData.push(point.cost_with || 0);
-                            costWithoutData.push(point.cost_without || 0);
-                        }
-                    });
-
-                    // If no data points, show empty chart with message
-                    if (labels.length === 0) {
-                        console.warn('[loadCosts] No data points available for chart');
-                        labels.push('Keine Daten');
-                        costWithData.push(0);
-                        costWithoutData.push(0);
-                    }
-
-                    costChart = new Chart(ctx, {
-                        type: 'line',
-                        data: {
-                            labels: labels,
-                            datasets: [
-                                {
-                                    label: 'Kosten mit Batterie',
-                                    data: costWithData,
-                                    borderColor: '#4CAF50',
-                                    backgroundColor: 'rgba(76, 175, 80, 0.1)',
-                                    fill: true,
-                                    tension: 0.4,
-                                    pointRadius: 2,
-                                    pointHoverRadius: 5,
-                                    pointBackgroundColor: '#4CAF50',
-                                    pointBorderColor: '#fff',
-                                    pointBorderWidth: 1
-                                },
-                                {
-                                    label: 'Kosten ohne Batterie',
-                                    data: costWithoutData,
-                                    borderColor: '#f44336',
-                                    backgroundColor: 'rgba(244, 67, 54, 0.1)',
-                                    fill: true,
-                                    tension: 0.4,
-                                    pointRadius: 2,
-                                    pointHoverRadius: 5,
-                                    pointBackgroundColor: '#f44336',
-                                    pointBorderColor: '#fff',
-                                    pointBorderWidth: 1
-                                }
-                            ]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            plugins: {
-                                legend: {
-                                    display: true,
-                                    position: 'top',
-                                    labels: {
-                                        usePointStyle: true,
-                                        padding: 15,
-                                        font: {
-                                            size: 12
-                                        }
-                                    }
-                                },
-                                tooltip: {
-                                    mode: 'index',
-                                    intersect: false,
-                                    callbacks: {
-                                        label: function(context) {
-                                            return context.dataset.label + ': ' + context.parsed.y.toFixed(2) + ' €';
-                                        },
-                                        title: function(context) {
-                                            if (context.length > 0 && dataPoints[context[0].dataIndex]) {
-                                                const point = dataPoints[context[0].dataIndex];
-                                                const date = new Date(point.timestamp);
-                                                return date.toLocaleString('de-DE');
-                                            }
-                                            return '';
-                                        }
-                                    }
-                                }
-                            },
-                            scales: {
-                                x: {
-                                    display: true,
-                                    title: {
-                                        display: true,
-                                        text: 'Zeit',
-                                        font: {
-                                            size: 12
-                                        }
-                                    },
-                                    grid: {
-                                        display: true,
-                                        color: 'rgba(0, 0, 0, 0.05)'
-                                    },
-                                    ticks: {
-                                        maxTicksLimit: 10,
-                                        font: {
-                                            size: 10
-                                        }
-                                    }
-                                },
-                                y: {
-                                    beginAtZero: true,
-                                    title: {
-                                        display: true,
-                                        text: 'Kosten (€)',
-                                        font: {
-                                            size: 12
-                                        }
-                                    },
-                                    ticks: {
-                                        callback: function(value) {
-                                            return value.toFixed(2) + ' €';
-                                        }
-                                    },
-                                    grid: {
-                                        display: true,
-                                        color: 'rgba(0, 0, 0, 0.05)'
-                                    }
-                                }
-                            },
-                            interaction: {
-                                mode: 'index',
-                                intersect: false
-                            }
-                        }
-                    });
                 } catch (error) {
                     console.error('Error loading costs:', error);
-                    alert('Fehler beim Laden der Kosten: ' + error.message);
                 }
             }
 
-            async function loadEnergyFlow() {
-                const date = document.getElementById('flowDateSelect').value;
-                if (!date) {
-                    alert('Bitte wählen Sie ein Datum aus');
-                    return;
-                }
-
-                try {
-                    const response = await fetch(`./api/energy-flow/daily?date=${date}`);
-                    const data = await response.json();
-
-                    const gridImport = Math.max(0, data.grid_import_kwh || 0);
-                    const gridExport = Math.max(0, data.grid_export_kwh || 0);
-                    const solar = Math.max(0, data.solar_kwh || 0);
-                    const batteryCharge = Math.max(0, data.battery_charge_kwh || 0);
-                    const batteryDischarge = Math.max(0, data.battery_discharge_kwh || 0);
-                    const house = Math.max(0, data.house_consumption_kwh || 0);
-
-                    // Calculate energy flows
-                    // Logik:
-                    // 1. Grid Import teilt sich auf: Zuhause und Batterie Ladung
-                    // 2. PV teilt sich auf: Zuhause und Batterie Ladung
-                    // 3. Batterie Entladung geht direkt zu Haus
-                    // 4. Haus = Grid Import (für Haus) + PV (für Haus) + Batterie Entladung
-
-                    // Batterie Ladung wird zuerst aus PV gedeckt, dann aus Grid
-                    const pvForBattery = Math.min(batteryCharge, solar);
-                    const gridImportForBattery = Math.min(batteryCharge - pvForBattery, gridImport);
-
-                    // Rest geht zu Zuhause
-                    const pvForHouse = solar - pvForBattery;
-                    const gridImportForHouse = gridImport - gridImportForBattery;
-
-                    // Haus setzt sich zusammen aus: Grid Import (für Haus) + PV (für Haus) + Batterie Entladung
-                    // Aber wir haben bereits den Gesamt-Haus-Verbrauch, also verwenden wir diesen
-                    // und zeigen die Quellen auf
-
-                    // Define nodes for Sankey diagram
-                    // Column 0: Sources
-                    // Column 1: Zuhause (Home) - Zwischenknoten
-                    // Column 2: Batterie (Ladung)
-                    // Column 3: Destinations
-                    const nodes = [
-                        // Sources (Column 0)
-                        { node: 0, label: "Batterie" },  // Batterie Entladung
-                        { node: 1, label: "Netz" },      // Grid Import
-                        { node: 2, label: "PV" },       // PV Energie
-                        // Zuhause (Column 1)
-                        { node: 3, label: "Zuhause" },
-                        // Batterie (Column 2)
-                        { node: 4, label: "Batterie" },  // Batterie Ladung
-                        // Destinations (Column 3)
-                        { node: 5, label: "Haus" },
-                        { node: 6, label: "Netz" }       // Grid Export
-                    ];
-
-                    // Define links (flows) between nodes
-                    const links = [];
-
-                    // From sources to Zuhause
-                    // Batterie Entladung geht direkt zu Haus (nicht über Zuhause)
-                    // Grid Import teilt sich: Zuhause und Batterie
-                    if (gridImportForHouse > 0) {
-                        links.push({
-                            source: 1, // Netz (source)
-                            target: 3, // Zuhause
-                            value: gridImportForHouse,
-                            color: "rgba(33, 150, 243, 0.6)" // Blue
-                        });
-                    }
-
-                    if (pvForHouse > 0) {
-                        links.push({
-                            source: 2, // PV (source)
-                            target: 3, // Zuhause
-                            value: pvForHouse,
-                            color: "rgba(255, 193, 7, 0.6)" // Orange/Yellow
-                        });
-                    }
-
-                    // Grid Import und PV zu Batterie Ladung
-                    if (gridImportForBattery > 0) {
-                        links.push({
-                            source: 1, // Netz (source)
-                            target: 4, // Batterie (Ladung)
-                            value: gridImportForBattery,
-                            color: "rgba(33, 150, 243, 0.4)" // Light Blue
-                        });
-                    }
-
-                    if (pvForBattery > 0) {
-                        links.push({
-                            source: 2, // PV (source)
-                            target: 4, // Batterie (Ladung)
-                            value: pvForBattery,
-                            color: "rgba(255, 193, 7, 0.4)" // Light Orange/Yellow
-                        });
-                    }
-
-                    // Batterie Entladung geht direkt zu Haus
-                    if (batteryDischarge > 0) {
-                        links.push({
-                            source: 0, // Batterie (Entladung)
-                            target: 5, // Haus
-                            value: batteryDischarge,
-                            color: "rgba(78, 205, 196, 0.6)" // Teal
-                        });
-                    }
-
-                    // From Zuhause to destinations
-                    // Zuhause → Haus (Grid Import für Haus + PV für Haus)
-                    const zuhauseToHouse = gridImportForHouse + pvForHouse;
-                    if (zuhauseToHouse > 0) {
-                        links.push({
-                            source: 3, // Zuhause
-                            target: 5, // Haus
-                            value: zuhauseToHouse,
-                            color: "rgba(156, 39, 176, 0.6)" // Purple
-                        });
-                    }
-
-                    // Grid Export (überschüssige Energie)
-                    if (gridExport > 0) {
-                        // Grid Export kann von Zuhause kommen (wenn mehr produziert als verbraucht)
-                        links.push({
-                            source: 3, // Zuhause
-                            target: 6, // Netz (Export)
-                            value: gridExport,
-                            color: "rgba(170, 150, 218, 0.6)" // Purple
-                        });
-                    }
-
-                    // Prepare data for Plotly Sankey
-                    // Check if we have any links
-                    if (links.length === 0) {
-                        document.getElementById('flowChart').innerHTML = '<p style="text-align: center; padding: 50px; color: #666;">Keine Daten für dieses Datum verfügbar</p>';
-                        return;
-                    }
-
-                    // Check if Plotly is loaded
-                    if (typeof Plotly === 'undefined') {
-                        console.error('Plotly library not loaded!');
-                        document.getElementById('flowChart').innerHTML = '<p style="text-align: center; padding: 50px; color: #f44336;">Plotly-Bibliothek nicht geladen. Bitte Seite neu laden.</p>';
-                        return;
-                    }
-
-                    const flowChartElement = document.getElementById('flowChart');
-                    if (!flowChartElement) {
-                        console.error('flowChart element not found!');
-                        return;
-                    }
-
-                    const sankeyData = {
-                        type: "sankey",
-                        orientation: "h",
-                        arrangement: "snap",
-                        node: {
-                            pad: 20,
-                            thickness: 30,
-                            line: {
-                                color: "black",
-                                width: 1
-                            },
-                            label: nodes.map(n => n.label),
-                            color: [
-                                "#4ECDC4", // Batterie (Entladung) - Teal
-                                "#2196F3", // Netz (Import) - Blue
-                                "#FFC107", // PV - Orange/Yellow
-                                "#90CAF9", // Zuhause - Light Blue
-                                "#F44336", // Batterie (Ladung) - Red/Pink
-                                "#9C27B0", // Haus - Purple
-                                "#AA96DA"  // Netz (Export) - Purple
-                            ],
-                            x: [0, 0, 0, 0.33, 0.66, 1, 1], // X positions for columns
-                            y: [0.2, 0.4, 0.6, 0.5, 0.5, 0.3, 0.7] // Y positions
-                        },
-                        link: {
-                            source: links.map(l => l.source),
-                            target: links.map(l => l.target),
-                            value: links.map(l => l.value),
-                            color: links.map(l => l.color)
-                        }
-                    };
-
-                    const layout = {
-                        title: {
-                            text: `Energiefluss - ${date}`,
-                            font: { size: 16, color: '#333' }
-                        },
-                        font: { size: 12, color: '#333' },
-                        paper_bgcolor: "white",
-                        plot_bgcolor: "white",
-                        margin: { l: 20, r: 20, t: 60, b: 20 }
-                    };
-
-                    const config = {
-                        responsive: true,
-                        displayModeBar: false
-                    };
-
-                    console.log('[loadEnergyFlow] Creating Sankey diagram with', links.length, 'links');
-                    Plotly.newPlot(flowChartElement, [sankeyData], layout, config);
-                } catch (error) {
-                    console.error('Error loading energy flow:', error);
-                    alert('Fehler beim Laden des Energieflusses: ' + error.message);
-                }
-            }
-
-            function toggleAutoRefreshCosts() {
-                const btn = document.getElementById('autoRefreshCostsBtn');
-                if (autoRefreshCostsInterval) {
-                    clearInterval(autoRefreshCostsInterval);
-                    autoRefreshCostsInterval = null;
-                    btn.textContent = 'Auto-Refresh: AUS';
-                    btn.style.backgroundColor = '#03a9f4';
-                } else {
-                    autoRefreshCostsInterval = setInterval(() => {
-                        loadCosts();
-                        loadEnergyFlow();
-                    }, 30000); // 30 seconds
-                    btn.textContent = 'Auto-Refresh: EIN (30s)';
-                    btn.style.backgroundColor = '#4CAF50';
-                    loadCosts(); // Load immediately when activated
-                    loadEnergyFlow(); // Load immediately when activated
-                }
-            }
-
-            // Wait for DOM and libraries to be ready
-            function initPage() {
-                // Check if libraries are loaded
-                if (typeof Chart === 'undefined') {
-                    console.error('Chart.js not loaded, retrying...');
-                    setTimeout(initPage, 100);
-                    return;
-                }
-
-                if (typeof Plotly === 'undefined') {
-                    console.error('Plotly not loaded, retrying...');
-                    setTimeout(initPage, 100);
-                    return;
-                }
-
-                // Check if DOM elements exist
-                const periodSelect = document.getElementById('periodSelect');
-                const flowDateSelect = document.getElementById('flowDateSelect');
-
-                if (!periodSelect || !flowDateSelect) {
-                    console.error('DOM elements not ready, retrying...');
-                    setTimeout(initPage, 100);
-                    return;
-                }
-
-                console.log('Page initialized, loading data...');
-
-                // Set default date for flow diagram
-                const today = new Date();
-                flowDateSelect.value = today.toISOString().split('T')[0];
-
-                // Load data
-                loadCosts();
-                loadEnergyFlow();
-            }
-
-            // Start initialization when DOM is ready
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', initPage);
-            } else {
-                // DOM is already ready
-                initPage();
-            }
+            // Load costs on page load and refresh every 60 seconds
+            loadCosts();
+            setInterval(loadCosts, 60000);
         </script>
     </body>
     </html>
@@ -2470,52 +2169,158 @@ async def energy_costs_page():
     return HTMLResponse(content=html_content)
 
 
-@app.get("/api/energy-costs/compare")
-async def compare_energy_costs(start_date: str = None, end_date: str = None, scenario: str = "batterie_grid_load"):
-    """Compare energy costs for given period and scenario"""
-    try:
-        if not start_date or not end_date:
-            # Default to today
-            now = datetime.datetime.now()
-            start_date = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            end_date = now.isoformat()
+# /api/energy-flow/daily endpoint removed - energy flow diagrams are no longer used
 
-        print(f"API: Calculating costs for period {start_date} to {end_date}, scenario: {scenario}")
-        config = load_config()
-        result = calculate_energy_costs(start_date, end_date, scenario, config)
-        print(f"API: Cost calculation result: {result}")
-        return result
+
+@app.get("/api/energy-costs/current")
+async def get_current_costs():
+    """Get current costs (daily, monthly, total)"""
+    try:
+        from cost_calculation import get_daily_costs, get_monthly_costs, get_total_costs
+        import datetime
+
+        now = datetime.datetime.now()
+        today = now.strftime("%Y-%m-%d")
+
+        daily = get_daily_costs(today)
+        monthly = get_monthly_costs(now.year, now.month)
+        total = get_total_costs()
+
+        return {
+            "daily": daily,
+            "monthly": monthly,
+            "total": total
+        }
     except Exception as e:
-        print(f"API: Error calculating costs: {e}")
+        print(f"Error getting current costs: {e}")
         import traceback
         traceback.print_exc()
         return JSONResponse(
             status_code=500,
-            content={
-                "error": str(e),
-                "cost_with_strategy": 0.0,
-                "cost_without_strategy": 0.0,
-                "savings": 0.0
-            }
+            content={"error": str(e)}
         )
 
 
-@app.get("/api/energy-flow/daily")
-async def get_daily_energy_flow_endpoint(date: str = None):
-    """Get daily energy flow data for Sankey diagram"""
+@app.get("/api/energy-costs/history")
+async def get_cost_history(start_date: str = None, end_date: str = None):
+    """Get cost history for date range"""
     try:
-        if not date:
+        from cost_calculation import calculate_accumulated_costs
+        import datetime
+
+        if not start_date or not end_date:
             # Default to today
             now = datetime.datetime.now()
-            date = now.strftime("%Y-%m-%d")
+            start_date = now.strftime("%Y-%m-%d")
+            end_date = now.strftime("%Y-%m-%d")
 
-        config = load_config()
-        flow_data = calculate_daily_energy_flow(date, config)
-        return flow_data
+        result = calculate_accumulated_costs(start_date, end_date)
+        return result
     except Exception as e:
+        print(f"Error getting cost history: {e}")
+        import traceback
+        traceback.print_exc()
         return JSONResponse(
             status_code=500,
-            content={"status": "error", "message": str(e)}
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/energy-costs/breakdown")
+async def get_cost_breakdown(date: str = None):
+    """Get detailed cost breakdown for a specific day"""
+    try:
+        from cost_calculation import get_daily_costs
+        import datetime
+
+        if not date:
+            date = datetime.datetime.now().strftime("%Y-%m-%d")
+
+        result = get_daily_costs(date)
+        return result
+    except Exception as e:
+        print(f"Error getting cost breakdown: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/energy-costs/current")
+async def get_current_costs():
+    """Get current costs (daily, monthly, total)"""
+    try:
+        from cost_calculation import get_daily_costs, get_monthly_costs, get_total_costs
+        import datetime
+
+        now = datetime.datetime.now()
+        today = now.strftime("%Y-%m-%d")
+
+        daily = get_daily_costs(today)
+        monthly = get_monthly_costs(now.year, now.month)
+        total = get_total_costs()
+
+        return {
+            "daily": daily,
+            "monthly": monthly,
+            "total": total
+        }
+    except Exception as e:
+        print(f"Error getting current costs: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/energy-costs/history")
+async def get_cost_history(start_date: str = None, end_date: str = None):
+    """Get cost history for date range"""
+    try:
+        from cost_calculation import calculate_accumulated_costs
+        import datetime
+
+        if not start_date or not end_date:
+            # Default to today
+            now = datetime.datetime.now()
+            start_date = now.strftime("%Y-%m-%d")
+            end_date = now.strftime("%Y-%m-%d")
+
+        result = calculate_accumulated_costs(start_date, end_date)
+        return result
+    except Exception as e:
+        print(f"Error getting cost history: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/energy-costs/breakdown")
+async def get_cost_breakdown(date: str = None):
+    """Get detailed cost breakdown for a specific day"""
+    try:
+        from cost_calculation import get_daily_costs
+        import datetime
+
+        if not date:
+            date = datetime.datetime.now().strftime("%Y-%m-%d")
+
+        result = get_daily_costs(date)
+        return result
+    except Exception as e:
+        print(f"Error getting cost breakdown: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
         )
 
 
@@ -2529,3 +2334,4 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8080"))
     uvicorn.run(app, host="0.0.0.0", port=port)
+

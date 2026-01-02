@@ -228,58 +228,127 @@ def update_ha_sensor(entity_id: str, value: float, friendly_name: str, scenario:
         return False
 
 
-def update_all_cost_sensors():
-    """Calculate and update all cost sensors for different periods"""
-    from config import load_config
-    from cost_calculation import calculate_energy_costs
-    import datetime
+# update_all_cost_sensors removed - cost sensors are no longer used
+# update_ha_sensor and generate_sensor_entity_id kept for potential future use but not actively called
 
-    config = load_config()
-    scenario = "batterie"
-    metric = "grid_load"
 
-    now = datetime.datetime.now()
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-    today_end = now.isoformat()
+def update_cost_sensor(entity_id: str, value: float, friendly_name: str, unit: str = "€") -> bool:
+    """Update or create Home Assistant cost sensor"""
+    try:
+        headers = get_ha_headers()
+        if not headers:
+            return False
 
-    # Week start (Monday)
-    week_start = now - datetime.timedelta(days=now.weekday())
-    week_start = week_start.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        api_urls = [
+            f"http://supervisor/core/api/states/{entity_id}",
+            f"http://homeassistant:8123/api/states/{entity_id}",
+            f"http://172.30.32.2:8123/api/states/{entity_id}"
+        ]
 
-    # Month start
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+        state_data = {
+            "state": str(value),
+            "attributes": {
+                "unit_of_measurement": unit,
+                "friendly_name": friendly_name,
+                "device_class": "monetary",
+                "state_class": "total_increasing",
+                "last_update": datetime.datetime.now().isoformat()
+            }
+        }
 
-    # Calculate for today
-    today_costs = calculate_energy_costs(today_start, today_end, f"{scenario}_{metric}", config)
+        for api_url in api_urls:
+            try:
+                response = requests.post(api_url, headers=headers, json=state_data, timeout=10)
+                if response.status_code in [200, 201]:
+                    return True
+            except Exception:
+                continue
 
-    # Calculate for week
-    week_costs = calculate_energy_costs(week_start, today_end, f"{scenario}_{metric}", config)
+        return False
+    except Exception:
+        return False
 
-    # Calculate for month
-    month_costs = calculate_energy_costs(month_start, today_end, f"{scenario}_{metric}", config)
 
-    # Update sensors
-    periods = [
-        ("today", today_costs, "heute"),
-        ("week", week_costs, "diese Woche"),
-        ("month", month_costs, "dieser Monat")
-    ]
+def update_cost_sensors():
+    """Update all cost sensors in Home Assistant"""
+    try:
+        from cost_calculation import get_daily_costs, get_monthly_costs, get_total_costs
+        import datetime
 
-    for period, costs, period_name in periods:
-        # With battery
-        entity_id = generate_sensor_entity_id(scenario, metric, period, "with")
-        friendly_name = f"miniEMS Kosten mit Batterie Grid Load ({period_name})"
-        update_ha_sensor(entity_id, costs["cost_with_strategy"], friendly_name, f"{scenario}_{metric}", metric, period)
+        now = datetime.datetime.now()
+        today = now.strftime("%Y-%m-%d")
 
-        # Without battery
-        entity_id = generate_sensor_entity_id(scenario, metric, period, "without")
-        friendly_name = f"miniEMS Kosten ohne Batterie Grid Load ({period_name})"
-        update_ha_sensor(entity_id, costs["cost_without_strategy"], friendly_name, f"{scenario}_{metric}", metric, period)
+        # Get daily costs
+        daily = get_daily_costs(today)
+        update_cost_sensor("sensor.miniems_cost_daily", daily["total_net_cost_eur"], "miniEMS Kosten (Täglich)")
+        update_cost_sensor("sensor.miniems_cost_import_daily", daily["total_cost_import_eur"], "miniEMS Kosten Import (Täglich)")
+        update_cost_sensor("sensor.miniems_revenue_export_daily", daily["total_revenue_export_eur"], "miniEMS Erlös Export (Täglich)")
 
-        # Savings
-        entity_id = generate_sensor_entity_id(scenario, metric, period, "savings")
-        friendly_name = f"miniEMS Kosten Ersparnis Batterie Grid Load ({period_name})"
-        update_ha_sensor(entity_id, costs["savings"], friendly_name, f"{scenario}_{metric}", metric, period)
+        # Get monthly costs
+        monthly = get_monthly_costs(now.year, now.month)
+        update_cost_sensor("sensor.miniems_cost_monthly", monthly["total_net_cost_eur"], "miniEMS Kosten (Monatlich)")
+
+        # Get total costs
+        total = get_total_costs()
+        update_cost_sensor("sensor.miniems_cost_total", total["total_net_cost_eur"], "miniEMS Kosten (Gesamt)")
+
+        return True
+    except Exception as e:
+        print(f"Error updating cost sensors: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def delete_cost_sensors_from_ha():
+    """Delete all miniEMS cost sensors from Home Assistant"""
+    try:
+        headers = get_ha_headers()
+        if not headers:
+            print("No HA token available, cannot delete sensors")
+            return False
+
+        # Generate all possible sensor entity IDs
+        scenario = "batterie"
+        metric = "grid_load"
+        periods = ["today", "week", "month"]
+        comparison_types = ["with", "without", "savings"]
+
+        deleted_count = 0
+        failed_count = 0
+
+        for period in periods:
+            for comparison_type in comparison_types:
+                entity_id = generate_sensor_entity_id(scenario, metric, period, comparison_type)
+
+                # Try to delete the sensor
+                api_urls = [
+                    f"http://supervisor/core/api/states/{entity_id}",
+                    f"http://homeassistant:8123/api/states/{entity_id}",
+                    f"http://172.30.32.2:8123/api/states/{entity_id}"
+                ]
+
+                deleted = False
+                for api_url in api_urls:
+                    try:
+                        response = requests.delete(api_url, headers=headers, timeout=10)
+                        if response.status_code in [200, 204, 404]:  # 404 means it doesn't exist, which is fine
+                            deleted = True
+                            break
+                    except Exception:
+                        continue
+
+                if deleted:
+                    deleted_count += 1
+                    print(f"Deleted sensor: {entity_id}")
+                else:
+                    failed_count += 1
+
+        print(f"Deleted {deleted_count} cost sensors from Home Assistant (failed: {failed_count})")
+        return deleted_count > 0
+    except Exception as e:
+        print(f"Error deleting cost sensors from HA: {e}")
+        return False
 
 
 

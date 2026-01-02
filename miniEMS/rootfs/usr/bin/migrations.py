@@ -86,6 +86,7 @@ def migration_1_7_0_power_to_energy_sensors(cursor: sqlite3.Cursor):
             battery_discharge_energy_kwh REAL,
             pv_energy_kwh REAL,
             house_energy_kwh REAL,
+            inverter_verluste_energy_kwh REAL,
             electricity_price REAL,
             battery_soc REAL
         )
@@ -165,6 +166,7 @@ def migration_1_8_0_grid_import_export_split(cursor: sqlite3.Cursor):
                 battery_discharge_energy_kwh REAL,
                 pv_energy_kwh REAL,
                 house_energy_kwh REAL,
+                inverter_verluste_energy_kwh REAL,
                 electricity_price REAL,
                 battery_soc REAL
             )
@@ -175,10 +177,13 @@ def migration_1_8_0_grid_import_export_split(cursor: sqlite3.Cursor):
             INSERT INTO energy_readings_new
             (id, timestamp, grid_import_energy_kwh, grid_export_energy_kwh,
              battery_charge_energy_kwh, battery_discharge_energy_kwh,
-             pv_energy_kwh, house_energy_kwh, electricity_price, battery_soc)
+             pv_energy_kwh, house_energy_kwh, inverter_verluste_energy_kwh,
+             electricity_price, battery_soc)
             SELECT id, timestamp, grid_import_energy_kwh, grid_export_energy_kwh,
                    battery_charge_energy_kwh, battery_discharge_energy_kwh,
-                   pv_energy_kwh, house_energy_kwh, electricity_price, battery_soc
+                   pv_energy_kwh, house_energy_kwh,
+                   COALESCE(inverter_verluste_energy_kwh, NULL) as inverter_verluste_energy_kwh,
+                   electricity_price, battery_soc
             FROM energy_readings
         """)
 
@@ -209,29 +214,103 @@ def migration_1_0_0_initial_schema(cursor: sqlite3.Cursor):
     """
     Migration 1.0.0: Initial database schema
     Creates the base tables if they don't exist
+    Note: cost_calculations table removed in version 1.9.0
     """
     print("Running migration 1.0.0: Initial schema")
+    # cost_calculations table removed - no longer needed
+    print("  - Migration 1.0.0 completed successfully")
 
-    # Create cost_calculations table if it doesn't exist
+
+def migration_1_9_0_remove_cost_calculations_and_add_inverter_verluste(cursor: sqlite3.Cursor):
+    """
+    Migration 1.9.0: Remove cost_calculations table and add inverter_verluste_energy_kwh column
+    Cost calculations and HA sensor updates have been removed
+    Inverter losses sensor added to database
+    """
+    print("Running migration 1.9.0: Remove cost_calculations table and add inverter_verluste_energy_kwh")
+
+    # Check if cost_calculations table exists
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='cost_calculations'")
+    table_exists = cursor.fetchone()
+
+    if table_exists:
+        print("  - Dropping cost_calculations table")
+        cursor.execute("DROP TABLE IF EXISTS cost_calculations")
+        print("  - Dropped cost_calculations table")
+
+        # Also drop the index if it exists
+        cursor.execute("DROP INDEX IF EXISTS idx_scenario_period")
+        print("  - Dropped cost_calculations index")
+    else:
+        print("  - cost_calculations table does not exist, skipping")
+
+    # Check if energy_readings table exists
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='energy_readings'")
+    table_exists = cursor.fetchone()
+
+    if table_exists:
+        # Check current columns
+        cursor.execute("PRAGMA table_info(energy_readings)")
+        columns = [col[1] for col in cursor.fetchall()]
+
+        # Add inverter_verluste_energy_kwh column if it doesn't exist
+        if 'inverter_verluste_energy_kwh' not in columns:
+            print("  - Adding inverter_verluste_energy_kwh column to energy_readings table")
+            cursor.execute("ALTER TABLE energy_readings ADD COLUMN inverter_verluste_energy_kwh REAL")
+            print("  - Added inverter_verluste_energy_kwh column")
+        else:
+            print("  - inverter_verluste_energy_kwh column already exists, skipping")
+    else:
+        print("  - energy_readings table does not exist, skipping column addition")
+
+    print("  - Migration 1.9.0 completed successfully")
+
+
+def migration_2_0_0_add_energy_costs_table(cursor: sqlite3.Cursor):
+    """
+    Migration 2.0.0: Add energy_costs table for precise cost calculation
+    Stores cost increments calculated from power sensors at each update interval
+    """
+    print("Running migration 2.0.0: Add energy_costs table")
+
+    # Create energy_costs table
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS cost_calculations (
+        CREATE TABLE IF NOT EXISTS energy_costs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp DATETIME NOT NULL,
-            scenario TEXT NOT NULL,
-            period_type TEXT,
-            cost_with_strategy REAL,
-            cost_without_strategy REAL,
-            savings REAL,
-            metric TEXT
+            grid_import_kwh REAL,
+            grid_export_kwh REAL,
+            cost_import_eur REAL,
+            revenue_export_eur REAL,
+            net_cost_eur REAL,
+            electricity_price_eur_per_kwh REAL,
+            feed_in_tariff_eur_per_kwh REAL
         )
     """)
 
+    # Create index on timestamp for efficient queries
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_scenario_period ON cost_calculations(scenario, period_type)
+        CREATE INDEX IF NOT EXISTS idx_energy_costs_timestamp ON energy_costs(timestamp)
     """)
 
-    print("  - Created cost_calculations table")
-    print("  - Migration 1.0.0 completed successfully")
+    # Add grid_power_w column to energy_readings for debugging (optional)
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='energy_readings'")
+    table_exists = cursor.fetchone()
+
+    if table_exists:
+        cursor.execute("PRAGMA table_info(energy_readings)")
+        columns = [col[1] for col in cursor.fetchall()]
+
+        if 'grid_power_w' not in columns:
+            print("  - Adding grid_power_w column to energy_readings table")
+            cursor.execute("ALTER TABLE energy_readings ADD COLUMN grid_power_w REAL")
+            print("  - Added grid_power_w column")
+        else:
+            print("  - grid_power_w column already exists, skipping")
+
+    print("  - Created energy_costs table")
+    print("  - Created index on energy_costs.timestamp")
+    print("  - Migration 2.0.0 completed successfully")
 
 
 # Define all migrations in order (version -> migration function)
@@ -240,6 +319,8 @@ MIGRATIONS: List[Tuple[str, Callable, str]] = [
     ("1.0.0", migration_1_0_0_initial_schema, "Initial database schema"),
     ("1.7.0", migration_1_7_0_power_to_energy_sensors, "Convert from power sensors to energy sensors (kWh, cumulative)"),
     ("1.8.0", migration_1_8_0_grid_import_export_split, "Split grid energy into separate import and export sensors"),
+    ("1.9.0", migration_1_9_0_remove_cost_calculations_and_add_inverter_verluste, "Remove cost_calculations table and add inverter_verluste_energy_kwh column"),
+    ("2.0.0", migration_2_0_0_add_energy_costs_table, "Add energy_costs table for precise cost calculation with power sensors"),
 ]
 
 
