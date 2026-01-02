@@ -151,12 +151,13 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
                 return None
 
         # Calculate time difference
-        if _prev_reading is None:
-            # First reading after restart: skip calculation, just store the value
-            print("First reading after restart, skipping calculation (will start with second reading)")
+        if _prev_reading is None or _prev_reading.get("_init_only"):
+            # First reading after restart or after a gap: skip calculation, just store the value
+            print("First reading after restart or gap, skipping calculation (will start with second reading)")
             _prev_reading = {
                 "timestamp": current_timestamp,
-                "grid_power_w": grid_power_w
+                "grid_power_w": grid_power_w,
+                "_init_only": False  # Mark as initialized, next value will be used for delta
             }
             return None
         else:
@@ -168,7 +169,8 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
                     print("Invalid previous reading timestamp, skipping calculation")
                     _prev_reading = {
                         "timestamp": current_timestamp,
-                        "grid_power_w": grid_power_w
+                        "grid_power_w": grid_power_w,
+                        "_init_only": False
                     }
                     return None
 

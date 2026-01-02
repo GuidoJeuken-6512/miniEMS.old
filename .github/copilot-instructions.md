@@ -24,7 +24,6 @@
 - **Logs**: Check `/tmp/supervisor.log` or use Home Assistant's add-on log panel.
 - **API Testing**: Access endpoints like `/api/health`, `/api/sensors/energy`, `/api/config` via the web UI or direct HTTP requests.
 
-
 ## Project-Specific Patterns & UI Structure
 
 - **Sensor Naming**: Follows `sensor.miniems_cost_{comparison_type}_{scenario}_{metric}_{period}` (see DOCS.md for details).
