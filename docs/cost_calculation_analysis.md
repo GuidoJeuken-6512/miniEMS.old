@@ -1,4 +1,3 @@
-
 # Analyse der Kostenberechnung und Verbesserungsvorschläge
 
 ## Aktuelle Berechnungslogik im Add-on (Stand 2026)
@@ -6,36 +5,42 @@
 Die Kostenberechnung im Add-on erfolgt in der Funktion `calculate_cost_increment` (siehe `cost_calculation.py`). Die wichtigsten Schritte sind:
 
 1. **Eingabewerte:**
-    - `grid_power_w`: Aktuelle Netzleistung (Watt, positiv = Bezug, negativ = Einspeisung)
-    - `electricity_price`: Strompreis (€/kWh oder Cent/kWh)
-    - `feed_in_tariff`: Einspeisevergütung (€/kWh)
-    - `update_interval`: Messintervall (Sekunden)
+
+   - `grid_power_w`: Aktuelle Netzleistung (Watt, positiv = Bezug, negativ = Einspeisung)
+   - `electricity_price`: Strompreis (€/kWh oder Cent/kWh)
+   - `feed_in_tariff`: Einspeisevergütung (€/kWh)
+   - `update_interval`: Messintervall (Sekunden)
 
 2. **Validierung:**
-    - Werte werden auf Plausibilität geprüft (z.B. keine NaN, keine unrealistischen Werte).
+
+   - Werte werden auf Plausibilität geprüft (z.B. keine NaN, keine unrealistischen Werte).
 
 3. **Preiseinheit:**
-    - Preise > 1.0 werden als Cent/kWh interpretiert und in €/kWh umgerechnet.
+
+   - Preise > 1.0 werden als Cent/kWh interpretiert und in €/kWh umgerechnet.
 
 4. **Delta-Berechnung:**
-    - Die Zeitdifferenz zum letzten Messpunkt wird berechnet (Fallback: update_interval).
-    - Bei zu großen oder zu kleinen Deltas wird die Berechnung übersprungen.
+
+   - Die Zeitdifferenz zum letzten Messpunkt wird berechnet (Fallback: update_interval).
+   - Bei zu großen oder zu kleinen Deltas wird die Berechnung übersprungen.
 
 5. **Energieermittlung:**
-    - Import: `grid_import_w = max(0, grid_power_w)`
-    - Export: `grid_export_w = max(0, -grid_power_w)`
-    - Umrechnung in kWh: `(Watt / 1000) * Zeit (h)`
+
+   - Import: `grid_import_w = max(0, grid_power_w)`
+   - Export: `grid_export_w = max(0, -grid_power_w)`
+   - Umrechnung in kWh: `(Watt / 1000) * Zeit (h)`
 
 6. **Kostenberechnung:**
-    - Bezugskosten: `cost_import_eur = grid_import_kwh * price_eur`
-    - Einspeiseerlös: `revenue_export_eur = grid_export_kwh * feed_in_tariff`
-    - Nettokosten: `net_cost_eur = cost_import_eur - revenue_export_eur`
+
+   - Bezugskosten: `cost_import_eur = grid_import_kwh * price_eur`
+   - Einspeiseerlös: `revenue_export_eur = grid_export_kwh * feed_in_tariff`
+   - Nettokosten: `net_cost_eur = cost_import_eur - revenue_export_eur`
 
 7. **Persistenz:**
-    - Die berechneten Werte werden in der Datenbank gespeichert.
+   - Die berechneten Werte werden in der Datenbank gespeichert.
 
 **Hinweis:**
-*Batterie-Ladung/Entladung und Zeitzonen-Preise werden aktuell nicht explizit berücksichtigt. Die Logik ist robust gegen Ausreißer und Neustarts, aber vereinfacht gegenüber einer vollständigen Energiemanagement-Analyse.*
+_Batterie-Ladung/Entladung und Zeitzonen-Preise werden aktuell nicht explizit berücksichtigt. Die Logik ist robust gegen Ausreißer und Neustarts, aber vereinfacht gegenüber einer vollständigen Energiemanagement-Analyse._
 
 ## Vergleich: YAML-Automatisierung vs. Add-on Implementierung
 
