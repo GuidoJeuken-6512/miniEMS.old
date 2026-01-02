@@ -279,6 +279,7 @@ def load_config() -> SensorConfig:
         print(f"Using bashio load_power: {load_power}")
 
     print(f"Final values - pv_power: {pv_power}, load_power: {load_power}, grid_power: {grid_power}")
+    print(f"Creating SensorConfig with - pv_power_sensor: '{pv_power}', load_power_sensor: '{load_power}', grid_power_sensor: '{grid_power}'")
     if bashio_feed_in_tariff:
         try:
             feed_in_tariff = float(bashio_feed_in_tariff)
@@ -408,6 +409,8 @@ def load_config() -> SensorConfig:
         battery_soc_sensor=battery_soc,
         electricity_price_sensor=electricity_price,
         grid_power_sensor=grid_power,
+        pv_power_sensor=pv_power,
+        load_power_sensor=load_power,
         feed_in_tariff=feed_in_tariff,
         battery_strategy_type=battery_strategy_type,
         price_threshold=price_threshold,

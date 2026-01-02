@@ -96,7 +96,7 @@ def validate_values(grid_power_w: float, electricity_price: float) -> Tuple[bool
     return True, ""
 
 
-def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed_in_tariff: float, update_interval: int) -> Optional[Dict]:
+def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed_in_tariff: float, update_interval: int, timestamp: Optional[str] = None) -> Optional[Dict]:
     """
     Calculate cost increment for current update interval based on power sensor
     Robust against restarts, null values, and large deltas
@@ -128,8 +128,11 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
         if price_eur > 1.0:  # Likely in Cent
             price_eur = price_eur / 100.0
 
-        # Get current timestamp
-        current_timestamp = datetime.datetime.now().isoformat()
+        # Use provided timestamp or create new one
+        if timestamp:
+            current_timestamp = timestamp
+        else:
+            current_timestamp = datetime.datetime.now().isoformat()
 
         # Check for large delta in grid_power_w
         if _prev_reading is not None and _prev_reading.get("grid_power_w") is not None:
@@ -288,6 +291,7 @@ def save_house_consumption_cost(timestamp: str, hypothetical_cost_eur: float, ac
 
         conn.commit()
         conn.close()
+        print(f"save_house_consumption_cost: Successfully saved - timestamp={timestamp}, hypothetical={hypothetical_cost_eur:.6f}€, actual={actual_cost_eur:.6f}€")
         return True
     except Exception as e:
         print(f"Error saving house consumption cost: {e}")
@@ -316,6 +320,8 @@ def calculate_house_consumption_cost(load_power_w: float, pv_power_w: float, ele
     load_kwh = (load_power_w / 1000.0) * time_diff_hours
     pv_kwh = (pv_power_w / 1000.0) * time_diff_hours
 
+    print(f"calculate_house_consumption_cost: load_kwh={load_kwh:.6f}, pv_kwh={pv_kwh:.6f}, price={electricity_price:.4f}€/kWh")
+
     # Hypothetical cost: all load from grid
     hypothetical_cost_eur = load_kwh * electricity_price
 
@@ -323,6 +329,8 @@ def calculate_house_consumption_cost(load_power_w: float, pv_power_w: float, ele
     # Self-consumed PV is the minimum of PV generation and load
     self_consumed_pv_kwh = min(pv_kwh, load_kwh)
     actual_cost_eur = (load_kwh - self_consumed_pv_kwh) * electricity_price
+
+    print(f"calculate_house_consumption_cost: self_consumed_pv_kwh={self_consumed_pv_kwh:.6f}, hypothetical={hypothetical_cost_eur:.6f}€, actual={actual_cost_eur:.6f}€")
 
     return (hypothetical_cost_eur, actual_cost_eur)
 
@@ -508,12 +516,16 @@ def get_daily_costs_history(days: int = 30) -> list:
             """)
             if cursor.fetchone():
                 house_costs_available = True
-        except Exception:
-            pass
+                print(f"get_daily_costs_history: house_consumption_costs table exists")
+            else:
+                print(f"get_daily_costs_history: house_consumption_costs table does NOT exist")
+        except Exception as e:
+            print(f"get_daily_costs_history: Error checking table existence: {e}")
 
         # Get house consumption costs if available
         house_costs_data = {}
         if house_costs_available:
+            print(f"get_daily_costs_history: Querying house_consumption_costs for date range {start_query} to {end_query}")
             cursor.execute("""
                 SELECT
                     DATE(timestamp) as date,
@@ -526,12 +538,16 @@ def get_daily_costs_history(days: int = 30) -> list:
             """, (start_query, end_query))
 
             house_rows = cursor.fetchall()
+            print(f"get_daily_costs_history: Found {len(house_rows)} days with house consumption costs")
             for row in house_rows:
                 date_str = row["date"]
                 house_costs_data[date_str] = {
                     "house_cost_eur": row["house_cost_eur"] or 0.0,
                     "house_cost_with_pv_eur": row["house_cost_with_pv_eur"] or 0.0
                 }
+                print(f"get_daily_costs_history: Date {date_str} - house_cost={house_costs_data[date_str]['house_cost_eur']:.2f}€, house_cost_with_pv={house_costs_data[date_str]['house_cost_with_pv_eur']:.2f}€")
+        else:
+            print(f"get_daily_costs_history: house_consumption_costs table not available, skipping house costs")
 
         conn.close()
 
@@ -601,6 +617,7 @@ def get_hourly_costs_today() -> list:
         """, (start_query, end_query))
 
         rows = cursor.fetchall()
+        print(f"get_hourly_costs_today: Found {len(rows)} energy cost records for today")
 
         # Check if house_consumption_costs table exists
         house_costs_available = False
@@ -612,8 +629,10 @@ def get_hourly_costs_today() -> list:
             """)
             if cursor.fetchone():
                 house_costs_available = True
+                print(f"get_hourly_costs_today: house_consumption_costs table exists")
 
                 # Get house consumption costs for today
+                print(f"get_hourly_costs_today: Querying house_consumption_costs for today ({start_query} to {end_query})")
                 cursor.execute("""
                     SELECT
                         timestamp,
@@ -625,36 +644,99 @@ def get_hourly_costs_today() -> list:
                 """, (start_query, end_query))
 
                 house_rows = cursor.fetchall()
+                print(f"get_hourly_costs_today: Found {len(house_rows)} house consumption cost records for today")
                 for row in house_rows:
-                    house_costs_data[row["timestamp"]] = {
+                    timestamp = row["timestamp"]
+                    house_costs_data[timestamp] = {
                         "house_cost_eur": row["house_cost_eur"] or 0.0,
                         "house_cost_with_pv_eur": row["house_cost_with_pv_eur"] or 0.0
                     }
-        except Exception:
-            pass
+                print(f"get_hourly_costs_today: Sample house cost timestamps: {list(house_costs_data.keys())[:5] if house_costs_data else 'None'}")
+                print(f"get_hourly_costs_today: Sample energy cost timestamps: {[r['timestamp'] for r in rows[:5]] if rows else 'None'}")
+            else:
+                print(f"get_hourly_costs_today: house_consumption_costs table does NOT exist")
+        except Exception as e:
+            print(f"get_hourly_costs_today: Error checking/querying house_consumption_costs: {e}")
+            import traceback
+            traceback.print_exc()
 
         conn.close()
 
         # Build result list with cumulative values
+        # First, create a combined list of all timestamps (from both energy_costs and house_consumption_costs)
+        all_timestamps = set()
+        for row in rows:
+            all_timestamps.add(row["timestamp"])
+        for timestamp in house_costs_data.keys():
+            all_timestamps.add(timestamp)
+
+        # Sort timestamps
+        sorted_timestamps = sorted(all_timestamps)
+        print(f"get_hourly_costs_today: Total unique timestamps: {len(sorted_timestamps)} (energy: {len(rows)}, house: {len(house_costs_data)})")
+
+        # Create lookup maps
+        grid_costs_map = {row["timestamp"]: row["grid_cost_eur"] or 0.0 for row in rows}
+
+        # Also create a sorted list of house cost timestamps for matching
+        house_cost_timestamps = sorted(house_costs_data.keys())
+
         result = []
         cumulative_grid = 0.0
         cumulative_house = 0.0
         cumulative_house_pv = 0.0
+        house_cost_index = 0  # Index for house cost timestamps
+        matches_found = 0
 
-        for row in rows:
-            timestamp = row["timestamp"]
-            grid_cost = row["grid_cost_eur"] or 0.0
-            cumulative_grid += grid_cost
+        for timestamp in sorted_timestamps:
+            # Add grid cost if available
+            if timestamp in grid_costs_map:
+                cumulative_grid += grid_costs_map[timestamp]
 
             hourly_data = {
                 "timestamp": timestamp,
                 "grid_cost_eur": round(cumulative_grid, 2)
             }
 
-            # Add house costs if available
+            # Match house costs: if exact match, or if house cost timestamp is close (within 10 seconds)
+            house_cost_matched = False
             if timestamp in house_costs_data:
+                # Exact match
                 cumulative_house += house_costs_data[timestamp]["house_cost_eur"]
                 cumulative_house_pv += house_costs_data[timestamp]["house_cost_with_pv_eur"]
+                house_cost_matched = True
+                matches_found += 1
+                if matches_found <= 5:  # Log first 5 matches
+                    print(f"get_hourly_costs_today: Exact match #{matches_found} - Added house costs for {timestamp} - cumulative_house={cumulative_house:.4f}€, cumulative_house_pv={cumulative_house_pv:.4f}€")
+            else:
+                # Try to find nearby house cost timestamps (within 10 seconds)
+                timestamp_dt = datetime.datetime.fromisoformat(timestamp.replace('Z', '+00:00') if 'Z' in timestamp else timestamp)
+                while house_cost_index < len(house_cost_timestamps):
+                    house_ts = house_cost_timestamps[house_cost_index]
+                    house_ts_dt = datetime.datetime.fromisoformat(house_ts.replace('Z', '+00:00') if 'Z' in house_ts else house_ts)
+                    time_diff = abs((timestamp_dt - house_ts_dt).total_seconds())
+
+                    if time_diff <= 10:  # Within 10 seconds
+                        cumulative_house += house_costs_data[house_ts]["house_cost_eur"]
+                        cumulative_house_pv += house_costs_data[house_ts]["house_cost_with_pv_eur"]
+                        house_cost_matched = True
+                        matches_found += 1
+                        if matches_found <= 5:  # Log first 5 matches
+                            print(f"get_hourly_costs_today: Close match #{matches_found} ({time_diff:.1f}s) - Added house costs for {house_ts} to {timestamp} - cumulative_house={cumulative_house:.4f}€, cumulative_house_pv={cumulative_house_pv:.4f}€")
+                        house_cost_index += 1
+                        break
+                    elif house_ts_dt < timestamp_dt:
+                        # This house cost is before current timestamp, add it and move on
+                        cumulative_house += house_costs_data[house_ts]["house_cost_eur"]
+                        cumulative_house_pv += house_costs_data[house_ts]["house_cost_with_pv_eur"]
+                        matches_found += 1
+                        house_cost_index += 1
+                        continue
+                    else:
+                        # This house cost is after current timestamp, stop looking
+                        break
+
+            # Add house costs to result (use cumulative values if we have any)
+            if house_cost_matched or cumulative_house > 0 or cumulative_house_pv > 0:
                 hourly_data["house_cost_eur"] = round(cumulative_house, 2)
                 hourly_data["house_cost_with_pv_eur"] = round(cumulative_house_pv, 2)
             else:
@@ -663,6 +745,12 @@ def get_hourly_costs_today() -> list:
 
             result.append(hourly_data)
 
+        house_costs_count = sum(1 for d in result if d.get('house_cost_eur') is not None)
+        print(f"get_hourly_costs_today: Returning {len(result)} data points, {house_costs_count} with house costs, {matches_found} matches found")
+        if house_costs_count == 0 and len(house_costs_data) > 0:
+            print(f"get_hourly_costs_today: WARNING - No house costs in result despite {len(house_costs_data)} house cost records!")
+            print(f"get_hourly_costs_today: First 3 energy timestamps: {sorted_timestamps[:3] if sorted_timestamps else 'None'}")
+            print(f"get_hourly_costs_today: First 3 house timestamps: {house_cost_timestamps[:3] if house_cost_timestamps else 'None'}")
         return result
 
     except Exception as e:

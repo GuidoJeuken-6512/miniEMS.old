@@ -148,6 +148,7 @@ def cost_calculation_worker():
     while cost_calculation_running:
         try:
             config = load_config()
+            print(f"Cost calculation worker: Config loaded - load_power_sensor='{config.load_power_sensor}', pv_power_sensor='{config.pv_power_sensor}', grid_power_sensor='{config.grid_power_sensor}'")
 
             # Read power and price sensors (fast update for precise cost calculation)
             grid_power_w = None
@@ -160,42 +161,68 @@ def cost_calculation_worker():
                 if power_data.get("available"):
                     try:
                         grid_power_w = float(power_data.get("state", 0))
-                    except (ValueError, TypeError):
-                        pass
+                        print(f"Cost calculation worker: Grid power = {grid_power_w}W")
+                    except (ValueError, TypeError) as e:
+                        print(f"Cost calculation worker: Error reading grid_power_sensor: {e}")
+                else:
+                    print(f"Cost calculation worker: Grid power sensor not available: {config.grid_power_sensor}")
+            else:
+                print("Cost calculation worker: grid_power_sensor not configured")
 
             if config.load_power_sensor:
                 load_data = get_sensor_value(config.load_power_sensor)
                 if load_data.get("available"):
                     try:
                         load_power_w = float(load_data.get("state", 0))
-                    except (ValueError, TypeError):
-                        pass
+                        print(f"Cost calculation worker: Load power = {load_power_w}W")
+                    except (ValueError, TypeError) as e:
+                        print(f"Cost calculation worker: Error reading load_power_sensor: {e}")
+                else:
+                    print(f"Cost calculation worker: Load power sensor not available: {config.load_power_sensor}")
+            else:
+                print("Cost calculation worker: load_power_sensor not configured")
 
             if config.pv_power_sensor:
                 pv_data = get_sensor_value(config.pv_power_sensor)
                 if pv_data.get("available"):
                     try:
                         pv_power_w = float(pv_data.get("state", 0))
-                    except (ValueError, TypeError):
-                        pass
+                        print(f"Cost calculation worker: PV power = {pv_power_w}W")
+                    except (ValueError, TypeError) as e:
+                        print(f"Cost calculation worker: Error reading pv_power_sensor: {e}")
+                else:
+                    print(f"Cost calculation worker: PV power sensor not available: {config.pv_power_sensor}")
+            else:
+                print("Cost calculation worker: pv_power_sensor not configured")
 
             if config.electricity_price_sensor:
                 price_data = get_sensor_value(config.electricity_price_sensor)
                 if price_data.get("available"):
                     try:
                         electricity_price = float(price_data.get("state", 0))
-                    except (ValueError, TypeError):
-                        pass
+                        print(f"Cost calculation worker: Electricity price = {electricity_price}")
+                    except (ValueError, TypeError) as e:
+                        print(f"Cost calculation worker: Error reading electricity_price_sensor: {e}")
+                else:
+                    print(f"Cost calculation worker: Electricity price sensor not available: {config.electricity_price_sensor}")
+            else:
+                print("Cost calculation worker: electricity_price_sensor not configured")
 
             # Calculate and save cost increment if power sensor and price are available
+            print(f"Cost calculation worker: Before calculation - grid_power_w={grid_power_w}, electricity_price={electricity_price}")
             if grid_power_w is not None and electricity_price is not None:
                 from cost_calculation import calculate_cost_increment, calculate_house_consumption_cost, save_house_consumption_cost
                 import datetime
 
                 try:
-                    result = calculate_cost_increment(grid_power_w, electricity_price, config.feed_in_tariff, config.cost_calculation_interval)
+                    # Create timestamp once and use it for both calculations
+                    shared_timestamp = datetime.datetime.now().isoformat()
+
+                    result = calculate_cost_increment(grid_power_w, electricity_price, config.feed_in_tariff, config.cost_calculation_interval, shared_timestamp)
+                    print(f"Cost calculation worker: Grid cost calculation result: {result is not None}")
 
                     # Calculate house consumption costs if load_power and pv_power are available
+                    print(f"Cost calculation worker: Checking house costs - result={result is not None}, load_power_w={load_power_w}, pv_power_w={pv_power_w}")
                     if result and load_power_w is not None and pv_power_w is not None:
                         # Use the same time difference as cost calculation (update interval)
                         time_diff_seconds = config.cost_calculation_interval
@@ -206,14 +233,23 @@ def cost_calculation_worker():
                         if price_eur > 1.0:  # Likely in Cent
                             price_eur = price_eur / 100.0
 
+                        print(f"Cost calculation worker: Calculating house costs - load={load_power_w}W, pv={pv_power_w}W, price={price_eur}€/kWh, time_diff={time_diff_hours}h")
                         # Calculate house costs
                         hypothetical_cost, actual_cost = calculate_house_consumption_cost(
                             load_power_w, pv_power_w, price_eur, time_diff_hours
                         )
+                        print(f"Cost calculation worker: House costs calculated - hypothetical={hypothetical_cost:.4f}€, actual={actual_cost:.4f}€")
 
                         # Save house consumption cost (use same timestamp as cost calculation)
-                        current_timestamp = datetime.datetime.now().isoformat()
-                        save_house_consumption_cost(current_timestamp, hypothetical_cost, actual_cost)
+                        save_result = save_house_consumption_cost(shared_timestamp, hypothetical_cost, actual_cost)
+                        print(f"Cost calculation worker: House costs saved with timestamp {shared_timestamp}: {save_result}")
+                    else:
+                        if not result:
+                            print("Cost calculation worker: Skipping house costs - grid cost calculation returned None")
+                        if load_power_w is None:
+                            print("Cost calculation worker: Skipping house costs - load_power_w is None")
+                        if pv_power_w is None:
+                            print("Cost calculation worker: Skipping house costs - pv_power_w is None")
 
                 except Exception as e:
                     print(f"Error calculating cost increment: {e}")
