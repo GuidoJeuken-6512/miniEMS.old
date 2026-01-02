@@ -182,7 +182,7 @@ else:
 
 **Verbessert:**
 
-```python
+````python
 # Strategy A: With battery
 # Grid import includes battery charging
 grid_import_with_battery_kwh = grid_import_kw * time_diff_hours
@@ -194,9 +194,42 @@ net_import_without_battery_kwh = (
     grid_import_kw * time_diff_hours
     - battery_charge_kwh  # Would not charge from grid
     + battery_discharge_kwh  # Would need to import instead
-)
-cost_without += net_import_without_battery_kwh * price_eur
-```
+
+## Kostenarten im Add-on
+
+Im Add-on werden drei verschiedene Kosten berechnet und visualisiert:
+
+1. **Grid-Kosten (tatsächlich)**
+     - **Definition:** Tatsächliche Kosten für den Strombezug aus dem Netz, abzüglich Einspeisevergütung.
+     - **Berechnung:**
+         Bezugskosten: `grid_import_kwh * price_eur`
+         Einspeiseerlös: `grid_export_kwh * feed_in_tariff`
+         Nettokosten: `cost_import_eur - revenue_export_eur`
+     - **Anzeige:** Blaue Linie im Diagramm („Grid-Kosten (tatsächlich)“)
+
+2. **Haus-Kosten (ohne PV)**
+     - **Definition:** Hypothetische Kosten, wenn der gesamte Hausverbrauch ausschließlich aus dem Netz gedeckt würde (ohne Eigenverbrauch durch PV).
+     - **Berechnung:**
+         `hypothetical_cost_eur = load_kwh * price_eur`
+     - **Anzeige:** Rote Linie im Diagramm („Haus-Kosten“)
+
+3. **Haus-Kosten mit PV**
+     - **Definition:** Tatsächliche Kosten für den Hausverbrauch unter Berücksichtigung des Eigenverbrauchs durch PV (nur der nicht durch PV gedeckte Anteil wird berechnet).
+     - **Berechnung:**
+         Eigenverbrauch: `self_consumed_pv_kwh = min(pv_kwh, load_kwh)`
+         `actual_cost_eur = (load_kwh - self_consumed_pv_kwh) * price_eur`
+     - **Anzeige:** Grüne Linie im Diagramm („Haus-Kosten mit PV“)
+
+---
+
+**Verbesserungsvorschläge für alle drei Kostenarten:**
+- PV-Eigenverbrauch und Hausverbrauch sollten immer mit exakten Zeitdifferenzen berechnet werden (wie bei Grid-Kosten).
+- PV-Überschuss (Einspeisung) und Eigenverbrauch müssen sauber getrennt werden, um die tatsächlichen Einsparungen korrekt darzustellen.
+- Dynamische Strompreise (z.B. stündlich) sollten für alle Kostenarten unterstützt werden.
+- Batterie-Ladung/Entladung sollte auch in den Haus-Kosten mit PV berücksichtigt werden, um reale Eigenverbrauchsquoten und Kosten zu berechnen.
+
+
+## Aktuelle Berechnungslogik im Add-on (Stand 2026)
 
 ### 5. Zeitzonen-Unterstützung (Optional, für dynamische Preise)
 
@@ -217,7 +250,7 @@ def get_price_for_timestamp(timestamp: str, base_price: float, config: SensorCon
         return base_price * 1.15  # 15% premium
     else:
         return base_price
-```
+````
 
 ### 6. Verbesserte Datenstruktur
 

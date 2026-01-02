@@ -194,7 +194,6 @@ def load_config() -> SensorConfig:
                 grid_power = file_config.get("grid_power_sensor", "")
                 pv_power = file_config.get("pv_power_sensor", "")
                 load_power = file_config.get("load_power_sensor", "")
-                print(f"Loaded from file - pv_power: {pv_power}, load_power: {load_power}, grid_power: {grid_power}")
                 feed_in_tariff = float(file_config.get("feed_in_tariff", DEFAULT_FEED_IN_TARIFF))
                 battery_strategy_type = file_config.get("battery_strategy_type", DEFAULT_BATTERY_STRATEGY_TYPE)
                 price_threshold = float(file_config.get("price_threshold", DEFAULT_PRICE_THRESHOLD))
@@ -203,7 +202,6 @@ def load_config() -> SensorConfig:
                 update_interval = int(file_config.get("update_interval", DEFAULT_UPDATE_INTERVAL))
                 cost_calculation_interval = int(file_config.get("cost_calculation_interval", DEFAULT_COST_CALCULATION_INTERVAL))
                 data_retention_days = int(file_config.get("data_retention_days", DEFAULT_DATA_RETENTION_DAYS))
-                print(f"Configuration loaded from {config_file}")
         except Exception as e:
             print(f"Error loading config file: {e}")
 

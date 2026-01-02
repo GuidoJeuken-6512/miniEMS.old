@@ -248,14 +248,15 @@ def calculate_cost_increment(grid_power_w: float, electricity_price: float, feed
         return None
 
 
-def save_house_consumption_cost(timestamp: str, hypothetical_cost_eur: float, actual_cost_eur: float) -> bool:
+def save_house_consumption_cost(timestamp: str, hypothetical_cost_eur: float, actual_cost_eur: float, actual_cost_with_battery_eur: float) -> bool:
     """
-    Save house consumption cost increment to database
+    Save house consumption cost increment to database, including battery scenario.
 
     Args:
         timestamp: Timestamp of the reading
         hypothetical_cost_eur: Hypothetical cost without PV (load_power * price)
         actual_cost_eur: Actual cost with PV (load_power * price - pv_power * price if PV covers load)
+        actual_cost_with_battery_eur: Actual cost with PV and battery
 
     Returns:
         True if successful, False otherwise
@@ -277,21 +278,28 @@ def save_house_consumption_cost(timestamp: str, hypothetical_cost_eur: float, ac
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp DATETIME NOT NULL,
                     hypothetical_cost_eur REAL,
-                    actual_cost_eur REAL
+                    actual_cost_eur REAL,
+                    actual_cost_with_battery_eur REAL
                 )
             """)
             cursor.execute("""
                 CREATE INDEX IF NOT EXISTS idx_house_costs_timestamp ON house_consumption_costs(timestamp)
             """)
+        else:
+            # Check if new column exists, add if missing
+            cursor.execute("PRAGMA table_info(house_consumption_costs)")
+            columns = [row[1] for row in cursor.fetchall()]
+            if "actual_cost_with_battery_eur" not in columns:
+                cursor.execute("ALTER TABLE house_consumption_costs ADD COLUMN actual_cost_with_battery_eur REAL")
 
         cursor.execute("""
-            INSERT INTO house_consumption_costs (timestamp, hypothetical_cost_eur, actual_cost_eur)
-            VALUES (?, ?, ?)
-        """, (timestamp, hypothetical_cost_eur, actual_cost_eur))
+            INSERT INTO house_consumption_costs (timestamp, hypothetical_cost_eur, actual_cost_eur, actual_cost_with_battery_eur)
+            VALUES (?, ?, ?, ?)
+        """, (timestamp, hypothetical_cost_eur, actual_cost_eur, actual_cost_with_battery_eur))
 
         conn.commit()
         conn.close()
-        print(f"save_house_consumption_cost: Successfully saved - timestamp={timestamp}, hypothetical={hypothetical_cost_eur:.6f}€, actual={actual_cost_eur:.6f}€")
+        print(f"save_house_consumption_cost: Successfully saved - timestamp={timestamp}, hypothetical={hypothetical_cost_eur:.6f}€, actual={actual_cost_eur:.6f}€, actual_batt={actual_cost_with_battery_eur:.6f}€")
         return True
     except Exception as e:
         print(f"Error saving house consumption cost: {e}")
@@ -301,38 +309,58 @@ def save_house_consumption_cost(timestamp: str, hypothetical_cost_eur: float, ac
 
 
 def calculate_house_consumption_cost(load_power_w: float, pv_power_w: float, electricity_price: float,
-                                     time_diff_hours: float) -> Tuple[float, float]:
+                                     time_diff_hours: float,
+                                     battery_power_w: float = 0.0) -> Tuple[float, float, float]:
     """
-    Calculate house consumption costs
+    Calculate house consumption costs with PV and optional battery support.
 
     Args:
         load_power_w: Load power in Watts (house consumption)
         pv_power_w: PV power in Watts (solar generation)
-        electricity_price: Electricity price in €/kWh
+        electricity_price: Electricity price in €/kWh (dynamic, pro Intervall)
         time_diff_hours: Time difference in hours
+        battery_power_w: Battery power in Watts (optional, negative=laden, positiv=entladen)
 
     Returns:
-        Tuple of (hypothetical_cost_eur, actual_cost_eur)
-        - hypothetical_cost_eur: Cost if all load came from grid
-        - actual_cost_eur: Cost considering PV self-consumption
+        Tuple of (hypothetical_cost_eur, actual_cost_eur, actual_cost_with_battery_eur)
+        - hypothetical_cost_eur: Kosten, wenn alles aus dem Netz kommt (ohne PV/Batterie)
+        - actual_cost_eur: Kosten mit PV-Eigenverbrauch (ohne Batterie)
+        - actual_cost_with_battery_eur: Kosten mit PV und Batterie
     """
-    # Convert power to kWh
+    # Umrechnung in kWh
     load_kwh = (load_power_w / 1000.0) * time_diff_hours
     pv_kwh = (pv_power_w / 1000.0) * time_diff_hours
+    battery_charge_kwh = max(0, -battery_power_w) / 1000.0 * time_diff_hours
+    battery_discharge_kwh = max(0, battery_power_w) / 1000.0 * time_diff_hours
 
-    print(f"calculate_house_consumption_cost: load_kwh={load_kwh:.6f}, pv_kwh={pv_kwh:.6f}, price={electricity_price:.4f}€/kWh")
-
-    # Hypothetical cost: all load from grid
+    # Hypothetische Kosten: alles aus dem Netz
     hypothetical_cost_eur = load_kwh * electricity_price
 
-    # Actual cost: load minus self-consumed PV
-    # Self-consumed PV is the minimum of PV generation and load
+    # Tatsächliche Kosten mit PV (ohne Batterie)
     self_consumed_pv_kwh = min(pv_kwh, load_kwh)
     actual_cost_eur = (load_kwh - self_consumed_pv_kwh) * electricity_price
 
-    print(f"calculate_house_consumption_cost: self_consumed_pv_kwh={self_consumed_pv_kwh:.6f}, hypothetical={hypothetical_cost_eur:.6f}€, actual={actual_cost_eur:.6f}€")
+    # Kosten mit PV und Batterie (vereinfachtes Modell):
+    # Batterie wird zuerst mit PV geladen, dann ggf. mit Netz
+    # Entladung deckt Hausverbrauch, Rest aus Netz
+    # 1. PV -> Haus (Eigenverbrauch)
+    # 2. PV -> Batterie (Ladung)
+    # 3. Batterie -> Haus (Entladung)
+    # 4. Rest -> Netzbezug
+    # Annahme: Batterie-Entladung wird vorrangig für Hausverbrauch genutzt
+    #         (keine Rückspeisung ins Netz)
 
-    return (hypothetical_cost_eur, actual_cost_eur)
+    # Erst Hausverbrauch mit PV decken
+    hausbedarf_nach_pv = max(0, load_kwh - self_consumed_pv_kwh)
+    # Dann mit Batterie decken
+    hausbedarf_nach_pv_batt = max(0, hausbedarf_nach_pv - battery_discharge_kwh)
+    # Rest aus Netz
+    actual_cost_with_battery_eur = hausbedarf_nach_pv_batt * electricity_price
+
+    print(f"calculate_house_consumption_cost: load_kwh={load_kwh:.6f}, pv_kwh={pv_kwh:.6f}, batt_charge_kwh={battery_charge_kwh:.6f}, batt_discharge_kwh={battery_discharge_kwh:.6f}, price={electricity_price:.4f}€/kWh")
+    print(f"  hypothetical={hypothetical_cost_eur:.6f}€, actual_pv={actual_cost_eur:.6f}€, actual_pv_batt={actual_cost_with_battery_eur:.6f}€")
+
+    return (hypothetical_cost_eur, actual_cost_eur, actual_cost_with_battery_eur)
 
 
 def save_cost_reading(timestamp: str, grid_import_kwh: float, grid_export_kwh: float,
@@ -404,12 +432,15 @@ def calculate_accumulated_costs(start_date: str, end_date: str) -> Dict:
         conn.close()
 
         if not rows:
+            # Always include house cost keys for HA sensor creation
             return {
                 "total_cost_import_eur": 0.0,
                 "total_revenue_export_eur": 0.0,
                 "total_net_cost_eur": 0.0,
                 "total_grid_import_kwh": 0.0,
-                "total_grid_export_kwh": 0.0
+                "total_grid_export_kwh": 0.0,
+                "house_cost_eur": 0.0,
+                "house_cost_with_pv_eur": 0.0
             }
 
         # Sum all values
@@ -419,12 +450,32 @@ def calculate_accumulated_costs(start_date: str, end_date: str) -> Dict:
         total_grid_import = sum(row["grid_import_kwh"] or 0 for row in rows)
         total_grid_export = sum(row["grid_export_kwh"] or 0 for row in rows)
 
+        # Try to get house costs for the same period
+        house_cost_eur = 0.0
+        house_cost_with_pv_eur = 0.0
+        try:
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT SUM(hypothetical_cost_eur) as house_cost_eur, SUM(actual_cost_eur) as house_cost_with_pv_eur
+                FROM house_consumption_costs
+                WHERE timestamp >= ? AND timestamp <= ?
+            """, (start_query, end_query))
+            row = cursor.fetchone()
+            if row:
+                house_cost_eur = row[0] if row[0] is not None else 0.0
+                house_cost_with_pv_eur = row[1] if row[1] is not None else 0.0
+            conn.close()
+        except Exception as e:
+            print(f"Error getting house costs for accumulated period: {e}")
         return {
             "total_cost_import_eur": round(total_cost_import, 2),
             "total_revenue_export_eur": round(total_revenue_export, 2),
             "total_net_cost_eur": round(total_net_cost, 2),
             "total_grid_import_kwh": round(total_grid_import, 4),
             "total_grid_export_kwh": round(total_grid_export, 4),
+            "house_cost_eur": round(house_cost_eur, 2),
+            "house_cost_with_pv_eur": round(house_cost_with_pv_eur, 2),
             "data_points": len(rows)
         }
 

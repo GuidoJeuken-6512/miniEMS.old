@@ -24,12 +24,15 @@
 - **Logs**: Check `/tmp/supervisor.log` or use Home Assistant's add-on log panel.
 - **API Testing**: Access endpoints like `/api/health`, `/api/sensors/energy`, `/api/config` via the web UI or direct HTTP requests.
 
-## Project-Specific Patterns
+
+## Project-Specific Patterns & UI Structure
 
 - **Sensor Naming**: Follows `sensor.miniems_cost_{comparison_type}_{scenario}_{metric}_{period}` (see DOCS.md for details).
-- **No template engine**: HTML pages are Python strings.
+- **No template engine**: All HTML is defined as Python strings directly in the FastAPI route functions.
+- **Page Structure**: Each main UI page (Hauptseite, Energiekosten, etc.) is a separate FastAPI route with its own HTML string. There is no shared template logic.
+- **Cost Summary Block**: The cost summary block (Hauskosten, PV, etc.) is only rendered on the Energiekosten page, not on the Hauptseite/main page.
 - **Background workers**: Use module-level variables for status, started via FastAPI lifespan.
-- **Routes**: Grouped by domain (sensors, config, energy_costs, logs, health) and registered via FastAPI routers.
+- **Routes**: Grouped by domain (sensors, config, energy_costs, logs, health) and registered via FastAPI routers. Each UI page is a separate route.
 - **Configuration**: Managed via YAML and Pydantic models, with atomic file writes.
 - **Database**: Schema migrations are versioned and handled on startup.
 

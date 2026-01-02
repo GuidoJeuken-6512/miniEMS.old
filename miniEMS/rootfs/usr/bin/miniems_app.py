@@ -235,13 +235,15 @@ def cost_calculation_worker():
 
                         print(f"Cost calculation worker: Calculating house costs - load={load_power_w}W, pv={pv_power_w}W, price={price_eur}€/kWh, time_diff={time_diff_hours}h")
                         # Calculate house costs
-                        hypothetical_cost, actual_cost = calculate_house_consumption_cost(
-                            load_power_w, pv_power_w, price_eur, time_diff_hours
+                        # Optional: battery_power_w aus Sensoren holen, hier als 0.0 gesetzt
+                        battery_power_w = 0.0  # TODO: Aus Sensorwerten lesen, falls vorhanden
+                        hypothetical_cost, actual_cost, actual_cost_with_battery = calculate_house_consumption_cost(
+                            load_power_w, pv_power_w, price_eur, time_diff_hours, battery_power_w
                         )
-                        print(f"Cost calculation worker: House costs calculated - hypothetical={hypothetical_cost:.4f}€, actual={actual_cost:.4f}€")
+                        print(f"Cost calculation worker: House costs calculated - hypothetical={hypothetical_cost:.4f}€, actual_pv={actual_cost:.4f}€, actual_pv_batt={actual_cost_with_battery:.4f}€")
 
                         # Save house consumption cost (use same timestamp as cost calculation)
-                        save_result = save_house_consumption_cost(shared_timestamp, hypothetical_cost, actual_cost)
+                        save_result = save_house_consumption_cost(shared_timestamp, hypothetical_cost, actual_cost, actual_cost_with_battery)
                         print(f"Cost calculation worker: House costs saved with timestamp {shared_timestamp}: {save_result}")
                     else:
                         if not result:
@@ -964,6 +966,7 @@ async def root():
                 </div>
             </div>
 
+
             <div style="margin-bottom: 20px; text-align: center;">
                 <button id="autoRefreshBtn" onclick="toggleAutoRefresh()" style="padding: 10px 20px; background-color: #03a9f4; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: bold;">
                     Auto-Refresh: AUS
@@ -972,6 +975,8 @@ async def root():
                     Aktualisieren
                 </button>
             </div>
+
+            <!-- Kostenblock entfernt: Nur auf Energiekosten-Seite anzeigen -->
 
             <div class="config-warning" id="configWarning">
                 <h4>⚠️ Sensor-Konfiguration unvollständig</h4>
@@ -1293,9 +1298,40 @@ async def root():
                 }
             }
 
+            // Load cost summary for today (hourly, default)
+            async function loadCostSummaryToday() {
+                try {
+                    const response = await fetch('./api/energy-costs/hourly-today');
+                    const data = await response.json();
+                    // Summiere alle relevanten Kosten für heute
+                    let sumHypothetical = 0, sumActual = 0, sumActualBattery = 0, sumHouse = 0, sumHousePV = 0;
+                    if (Array.isArray(data.house_costs)) {
+                        for (const entry of data.house_costs) {
+                            sumHypothetical += entry.hypothetical_cost_eur || 0;
+                            sumActual += entry.actual_cost_eur || 0;
+                            sumActualBattery += entry.actual_cost_with_battery_eur || 0;
+                            sumHouse += entry.house_cost_eur || 0;
+                            sumHousePV += entry.house_cost_with_pv_eur || 0;
+                        }
+                    }
+                    document.getElementById('costHypotheticalToday').textContent = sumHypothetical.toFixed(2) + ' €';
+                    document.getElementById('costActualToday').textContent = sumActual.toFixed(2) + ' €';
+                    document.getElementById('costActualBatteryToday').textContent = sumActualBattery.toFixed(2) + ' €';
+                    document.getElementById('costHouseToday').textContent = sumHouse.toFixed(2) + ' €';
+                    document.getElementById('costHousePVToday').textContent = sumHousePV.toFixed(2) + ' €';
+                } catch (error) {
+                    document.getElementById('costHypotheticalToday').textContent = '-';
+                    document.getElementById('costActualToday').textContent = '-';
+                    document.getElementById('costActualBatteryToday').textContent = '-';
+                    document.getElementById('costHouseToday').textContent = '-';
+                    document.getElementById('costHousePVToday').textContent = '-';
+                }
+            }
+
             // Load on page load
             loadSensorValues();
             checkSensorConfiguration();
+            loadCostSummaryToday();
 
             // Update last change timestamps every second
             setInterval(updateLastChangeTimestamps, 1000);
@@ -2512,8 +2548,8 @@ async def energy_costs_page():
                         <div style="display: flex; gap: 10px; align-items: center;">
                             <label for="viewMode">Ansicht:</label>
                             <select id="viewMode" onchange="switchViewMode()" style="padding: 5px 10px; border-radius: 4px; border: 1px solid #ddd;">
-                                <option value="today">Heute (stündlich)</option>
-                                <option value="days" selected>Tage</option>
+                                <option value="today" selected>Heute (stündlich)</option>
+                                <option value="days">Tage</option>
                             </select>
                         </div>
                         <div id="daysControl" style="display: flex; gap: 10px; align-items: center;">
@@ -2567,7 +2603,7 @@ async def energy_costs_page():
                 }
             }
 
-            let currentViewMode = 'days'; // 'today' or 'days'
+            let currentViewMode = 'today'; // 'today' or 'days'
 
             function switchViewMode() {
                 const viewModeSelect = document.getElementById('viewMode');

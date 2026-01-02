@@ -235,8 +235,10 @@ def update_ha_sensor(entity_id: str, value: float, friendly_name: str, scenario:
 def update_cost_sensor(entity_id: str, value: float, friendly_name: str, unit: str = "€") -> bool:
     """Update or create Home Assistant cost sensor"""
     try:
+        print(f"[miniEMS] update_cost_sensor: entity_id={entity_id}, value={value}, friendly_name={friendly_name}, unit={unit}")
         headers = get_ha_headers()
         if not headers:
+            print(f"[miniEMS] update_cost_sensor: No HA headers/token available, skipping {entity_id}")
             return False
 
         api_urls = [
@@ -258,14 +260,20 @@ def update_cost_sensor(entity_id: str, value: float, friendly_name: str, unit: s
 
         for api_url in api_urls:
             try:
+                print(f"[miniEMS] update_cost_sensor: Posting to {api_url} ...")
                 response = requests.post(api_url, headers=headers, json=state_data, timeout=10)
+                print(f"[miniEMS] update_cost_sensor: Response {response.status_code} {response.text[:200]}")
                 if response.status_code in [200, 201]:
+                    print(f"[miniEMS] update_cost_sensor: Successfully updated {entity_id}")
                     return True
-            except Exception:
+            except Exception as e:
+                print(f"[miniEMS] update_cost_sensor: Exception posting to {api_url}: {e}")
                 continue
 
+        print(f"[miniEMS] update_cost_sensor: Failed to update {entity_id} on all endpoints.")
         return False
-    except Exception:
+    except Exception as e:
+        print(f"[miniEMS] update_cost_sensor: Exception: {e}")
         return False
 
 
@@ -278,19 +286,37 @@ def update_cost_sensors():
         now = datetime.datetime.now()
         today = now.strftime("%Y-%m-%d")
 
+
+        print("[miniEMS] update_cost_sensors: Starting cost sensor update...")
         # Get daily costs
         daily = get_daily_costs(today)
+        print(f"[miniEMS] update_cost_sensors: daily={daily}")
         update_cost_sensor("sensor.miniems_cost_daily", daily["total_net_cost_eur"], "miniEMS Kosten (Täglich)")
         update_cost_sensor("sensor.miniems_cost_import_daily", daily["total_cost_import_eur"], "miniEMS Kosten Import (Täglich)")
         update_cost_sensor("sensor.miniems_revenue_export_daily", daily["total_revenue_export_eur"], "miniEMS Erlös Export (Täglich)")
+        # House costs (if available)
+        if "house_cost_eur" in daily:
+            update_cost_sensor("sensor.miniems_house_cost_daily", daily["house_cost_eur"], "miniEMS Hauskosten (Täglich)")
+        if "house_cost_with_pv_eur" in daily:
+            update_cost_sensor("sensor.miniems_house_cost_with_pv_daily", daily["house_cost_with_pv_eur"], "miniEMS Hauskosten inkl. PV (Täglich)")
 
         # Get monthly costs
         monthly = get_monthly_costs(now.year, now.month)
+        print(f"[miniEMS] update_cost_sensors: monthly={monthly}")
         update_cost_sensor("sensor.miniems_cost_monthly", monthly["total_net_cost_eur"], "miniEMS Kosten (Monatlich)")
+        if "house_cost_eur" in monthly:
+            update_cost_sensor("sensor.miniems_house_cost_monthly", monthly["house_cost_eur"], "miniEMS Hauskosten (Monatlich)")
+        if "house_cost_with_pv_eur" in monthly:
+            update_cost_sensor("sensor.miniems_house_cost_with_pv_monthly", monthly["house_cost_with_pv_eur"], "miniEMS Hauskosten inkl. PV (Monatlich)")
 
         # Get total costs
         total = get_total_costs()
+        print(f"[miniEMS] update_cost_sensors: total={total}")
         update_cost_sensor("sensor.miniems_cost_total", total["total_net_cost_eur"], "miniEMS Kosten (Gesamt)")
+        if "house_cost_eur" in total:
+            update_cost_sensor("sensor.miniems_house_cost_total", total["house_cost_eur"], "miniEMS Hauskosten (Gesamt)")
+        if "house_cost_with_pv_eur" in total:
+            update_cost_sensor("sensor.miniems_house_cost_with_pv_total", total["house_cost_with_pv_eur"], "miniEMS Hauskosten inkl. PV (Gesamt)")
 
         return True
     except Exception as e:
